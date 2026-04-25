@@ -16,3 +16,6 @@ tmp/
 dist/
 build/
 node_modules/
+
+#
+.claude

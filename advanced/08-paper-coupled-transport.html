@@ -5,10 +5,23 @@
 <title>A·08 · Paper-coupled transport — paint-sim</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="../css/site.css">
+<link rel="stylesheet" href="../css/demo.css">
 
 <script src="../lib/core.js"></script>
+<script src="../lib/grid.js"></script>
+<script src="../lib/controls.js"></script>
+<script src="../lib/source_view.js"></script>
 <script src="../lib/sidebar.js"></script>
 <script src="../lib/advanced/caps.js"></script>
+<script src="../lib/advanced/gpu_core.js"></script>
+<script src="../lib/gl/gl_core.js"></script>
+
+<!-- Shaders: WGSL (WebGPU) + GLSL (WebGL2 fallback). Loaded as .js wrappers
+     because file:// blocks fetch() of bare .wgsl/.frag files. -->
+<script src="../shaders/wgsl/paper_diffuse_aniso.wgsl.js"></script>
+<script src="../shaders/wgsl/paper_visualize.wgsl.js"></script>
+<script src="../shaders/glsl/paper_diffuse_aniso.frag.js"></script>
+<script src="../shaders/glsl/paper_visualize.frag.js"></script>
 </head>
 <body>
 <div class="page">
@@ -16,67 +29,463 @@
 
   <main class="content">
     <h1>Paper-coupled transport</h1>
-    <p class="subtitle">Advanced 08 · Anisotropic, fibre-aligned diffusion</p>
+    <p class="subtitle">Advanced 08 · Anisotropic diffusion in fibre-aligned paper</p>
 
     <div id="capsBanner"></div>
 
     <p>
-      Watercolour paper is not a uniform sponge. Its fibres run mostly in
-      one direction (laid down during the pulp-pressing step) and the
-      surface relief has its own grain. Real strokes tend to "feather"
-      with the grain — a long horizontal stroke spreads more vertically
-      than horizontally, or vice versa, because water rolls along fibres
-      faster than it crosses them.
+      Up to now we treated paper as an isotropic substrate: ink spreads the
+      same way in every direction. Real watercolour paper does not. Cold-press
+      and rough sheets have a clearly visible fibre grain — strands of cotton
+      or linen running in roughly aligned directions. Pigment travels
+      <em>along</em> a fibre much more easily than <em>across</em> one. The
+      visible result: a circular blob of ink spreads into an ellipse, with the
+      long axis tracking the local fibre direction.
     </p>
 
-    <h2>Two extra fields</h2>
-    <ul>
-      <li><strong>Fibre direction</strong> — a unit vector per cell, encoded as <code>(cosθ, sinθ)</code> in an RG32F texture. Generated procedurally from a smooth noise field plus a global preferred direction.</li>
-      <li><strong>Anisotropy</strong> — a scalar in <code>[0, 1]</code>. 0 = isotropic (round halos); 1 = "all the spread is along the fibre".</li>
-    </ul>
-
-    <h2>The diffusion stencil becomes anisotropic</h2>
     <p>
-      Foundational <code>capillary.js</code> uses a 5-point Laplacian.
-      To make diffusion direction-dependent, we replace it with the
-      anisotropic-diffusion equation:
+      The fix is one line of math: replace the scalar diffusion coefficient
+      <code>D</code> with a 2×2 tensor that's stronger along the local fibre.
+      Given a unit fibre vector <strong>f</strong> at each cell, the diffusion
+      tensor is
     </p>
     <div class="formula">
-      ∂w/∂t = ∇·(D ∇w),&nbsp;&nbsp; D = R(θ)·diag(d<sub>‖</sub>, d<sub>⊥</sub>)·R(θ)<sup>T</sup>
+      D = D<sub>∥</sub> · <strong>f f</strong><sup>T</sup>
+        + D<sub>⊥</sub> · (I − <strong>f f</strong><sup>T</sup>)
     </div>
     <p>
-      where <code>d<sub>‖</sub></code> is the diffusion coefficient along
-      the fibre and <code>d<sub>⊥</sub></code> across it. With the
-      anisotropy slider at 0, both equal one and we recover isotropic
-      diffusion. With it at 1, <code>d<sub>⊥</sub></code> goes near zero
-      and water spreads almost only along the fibre.
+      That gives three nontrivial entries (D<sub>xx</sub>, D<sub>yy</sub>,
+      D<sub>xy</sub>) which weight the four pieces of a 9-point Laplacian:
+      ∂<sub>xx</sub>, ∂<sub>yy</sub>, and the mixed ∂<sub>xy</sub> via the
+      4-corner stencil. Everything else — sampling, ping-pong, integration
+      — works exactly as in chapter 01's heat-diffusion primer.
     </p>
 
-    <h2>Discretising</h2>
+    <h2>The demo: drop a blob, watch the ellipse</h2>
     <p>
-      The classic discretisation uses 9-point stencils with weights
-      derived from the local D matrix. The shader reads the four nearest
-      neighbours plus four diagonals and applies the weights — about
-      twice the work of the 5-point version, easily handled at 1024² on
-      a modern GPU.
+      Click anywhere on the canvas to deposit ink. Drag the
+      <code>D∥</code> and <code>D⊥</code> sliders apart to make the anisotropy
+      stronger; equal values give you isotropic diffusion (a circular spread)
+      for comparison. Toggle "show fibres" to see the orientation field.
     </p>
 
-    <h2>Visual effect</h2>
-    <p>
-      With anisotropy on a "rough" paper preset (fibre direction:
-      slightly diagonal), wet-on-wet bleeds form elongated lobes pointed
-      along the fibre. Combine that with the chapter-04 Stam projection
-      and you get a sim that looks indistinguishable from real
-      watercolour scans for many subjects.
-    </p>
+    <div class="demo">
+      <div class="demo-stage">
+        <canvas id="c" width="384" height="384"></canvas>
+        <div class="demo-hud" id="hud"></div>
+        <div class="demo-controls" id="ctrls"></div>
+      </div>
+      <div class="demo-source-panel" id="src"></div>
+    </div>
+
+    <details class="demo-shader-panel">
+      <summary>Active kernel source (WGSL or GLSL)</summary>
+      <pre id="shaderSrc"></pre>
+    </details>
+
+    <script type="text/plain" id="demo-a08">
+      // ---- shared state and controls (used by every backend) ----------------
+      const W = 384, H = 384;
+      const c = ctx.canvas;
+      const PS = ctx.PS;
+      const hud = document.getElementById('hud');
+      const shaderBox = document.getElementById('shaderSrc');
+
+      const P = {
+        d_par: 0.85, d_per: 0.04, dt: 0.45,
+        show_fibres: 0,
+        painting: false, paintAt: null, restart: false
+      };
+
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'D∥  (along fibre)', min: 0, max: 1.5, step: 0.01, value: P.d_par,
+        onChange: function (v) { P.d_par = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'D⊥  (across fibre)', min: 0, max: 1.5, step: 0.01, value: P.d_per,
+        onChange: function (v) { P.d_per = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'time step', min: 0.05, max: 0.6, step: 0.01, value: P.dt,
+        onChange: function (v) { P.dt = v; }
+      });
+      PS.controls.toggle(ctx.controlsEl, {
+        label: 'show fibres', value: false,
+        onChange: function (v) { P.show_fibres = v ? 1 : 0; }
+      });
+      PS.controls.button(ctx.controlsEl, {
+        label: 'restart', primary: true,
+        onClick: function () { P.restart = true; }
+      });
+
+      // Procedural fibre-orientation field, shared by every backend. Stored as
+      // signed 8-bit per axis so we can upload it to a rg8snorm texture
+      // directly (WebGPU & WebGL2 both accept signed-normalised uploads).
+      const fibreI8 = new Int8Array(W * H * 2);
+      (function buildFibres() {
+        for (let y = 0; y < H; y++) {
+          for (let x = 0; x < W; x++) {
+            const ang = Math.sin(x * 0.025) * 1.2
+                      + Math.cos(y * 0.022) * 1.4
+                      + Math.sin((x + y) * 0.012) * 0.6;
+            const cx = Math.cos(ang), sx = Math.sin(ang);
+            const i = (y * W + x) * 2;
+            fibreI8[i]     = Math.max(-127, Math.min(127, Math.round(cx * 127)));
+            fibreI8[i + 1] = Math.max(-127, Math.min(127, Math.round(sx * 127)));
+          }
+        }
+      })();
+
+      function pointerToSim(e) {
+        const r = c.getBoundingClientRect();
+        return {
+          x: Math.max(0, Math.min(W - 1, ((e.clientX - r.left) * (W / r.width)) | 0)),
+          y: Math.max(0, Math.min(H - 1, ((e.clientY - r.top)  * (H / r.height)) | 0))
+        };
+      }
+      c.addEventListener('pointerdown', function (e) {
+        c.setPointerCapture(e.pointerId);
+        P.painting = true; P.paintAt = pointerToSim(e);
+      });
+      c.addEventListener('pointermove', function (e) {
+        if (P.painting) P.paintAt = pointerToSim(e);
+      });
+      c.addEventListener('pointerup', function () { P.painting = false; });
+
+      // ---- backend dispatch -------------------------------------------------
+      PS.advanced.selectBackend().then(function (info) {
+        if (info.name === 'webgpu') runWebGPU(info);
+        else if (info.name === 'webgl2') runWebGL2();
+        else runCPU();
+      });
+
+      // =======================================================================
+      // WebGPU compute path — the chapter's main lesson.
+      // =======================================================================
+      function runWebGPU(info) {
+        shaderBox.textContent = window.PS_SHADER.paper_diffuse_aniso;
+        const { device, context, format } = PS.gpu.init(c, info);
+
+        // Concentration ping-pong: rgba16float storage textures (.x carries
+        // the scalar; other channels unused but the format gives us
+        // filterable sampling in the visualise pass).
+        let pp = PS.gpu.makePingPong(device, W, H, 'rgba16float');
+
+        // Static fibre-orientation texture: rg8snorm sampled-only. We load
+        // the Int8Array directly; signed-normalised hardware does the
+        // [-127, 127] -> [-1, 1] scaling for free at sample time.
+        const fibreTex = device.createTexture({
+          size: [W, H, 1], format: 'rg8snorm',
+          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST
+        });
+        device.queue.writeTexture(
+          { texture: fibreTex }, fibreI8,
+          { bytesPerRow: W * 2 }, { width: W, height: H }
+        );
+        const fibreView = fibreTex.createView();
+
+        const stepPipe = PS.gpu.computePipeline(
+          device,
+          PS.gpu.module(device, window.PS_SHADER.paper_diffuse_aniso),
+          'main'
+        );
+        const visPipe = PS.gpu.renderPipeline(
+          device, window.PS_SHADER.paper_visualize, format, 'main'
+        ).pipeline;
+
+        const linearSampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
+
+        const uniBuf = device.createBuffer({
+          size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+        });
+        const visUniBuf = device.createBuffer({
+          size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+        });
+
+        function makeStepBG(read, write) {
+          return device.createBindGroup({
+            layout: stepPipe.getBindGroupLayout(0),
+            entries: [
+              { binding: 0, resource: { buffer: uniBuf } },
+              { binding: 1, resource: fibreView },
+              { binding: 2, resource: read.view },
+              { binding: 3, resource: write.view }
+            ]
+          });
+        }
+        function makeVisBG(read) {
+          return device.createBindGroup({
+            layout: visPipe.getBindGroupLayout(0),
+            entries: [
+              { binding: 0, resource: read.view },
+              { binding: 1, resource: fibreView },
+              { binding: 2, resource: linearSampler },
+              { binding: 3, resource: { buffer: visUniBuf } }
+            ]
+          });
+        }
+
+        // Brush stamp: write a small disc directly into the current "read"
+        // texture between frames. rgba16float upload needs IEEE 754 half-floats.
+        const stampSize = 12;
+        const stampF16 = new Uint16Array(stampSize * stampSize * 4);
+        function f32ToF16(v) {
+          const buf = new ArrayBuffer(4);
+          const fa = new Float32Array(buf), ua = new Uint32Array(buf);
+          fa[0] = v;
+          const x = ua[0];
+          const sign = (x >>> 31) & 0x1;
+          const exp = ((x >>> 23) & 0xff) - 127 + 15;
+          const frac = (x & 0x7fffff) >>> 13;
+          if (exp <= 0) return (sign << 15);
+          if (exp >= 0x1f) return (sign << 15) | 0x7c00;
+          return (sign << 15) | (exp << 10) | frac;
+        }
+        function paintAt(px, py) {
+          const r = stampSize / 2;
+          for (let dy = 0; dy < stampSize; dy++) {
+            for (let dx = 0; dx < stampSize; dx++) {
+              const x = dx - r, y = dy - r;
+              const m = Math.max(0, 1 - Math.sqrt(x * x + y * y) / r);
+              const i = (dy * stampSize + dx) * 4;
+              stampF16[i]     = f32ToF16(m * 0.95);
+              stampF16[i + 1] = 0;
+              stampF16[i + 2] = 0;
+              stampF16[i + 3] = f32ToF16(1.0);
+            }
+          }
+          const ox = Math.max(0, Math.min(W - stampSize, px - (r | 0)));
+          const oy = Math.max(0, Math.min(H - stampSize, py - (r | 0)));
+          device.queue.writeTexture(
+            { texture: pp.read.tex, origin: { x: ox, y: oy } },
+            stampF16, { bytesPerRow: stampSize * 8 },
+            { width: stampSize, height: stampSize }
+          );
+        }
+
+        function clearAll() {
+          pp = PS.gpu.makePingPong(device, W, H, 'rgba16float');
+        }
+
+        const fps = PS.fps();
+        PS.raf(function (dt) {
+          fps.update(dt);
+          if (P.restart) { clearAll(); P.restart = false; }
+          if (P.painting && P.paintAt) paintAt(P.paintAt.x, P.paintAt.y);
+
+          device.queue.writeBuffer(uniBuf, 0,
+            new Float32Array([P.d_par, P.d_per, P.dt, 0]));
+          device.queue.writeBuffer(visUniBuf, 0,
+            new Float32Array([P.show_fibres, 0, 0, 0]));
+
+          const enc = device.createCommandEncoder();
+          const cpass = enc.beginComputePass();
+          PS.gpu.dispatch(cpass, stepPipe, makeStepBG(pp.read, pp.write), W, H);
+          cpass.end();
+          pp.swap();
+
+          const rpass = enc.beginRenderPass({
+            colorAttachments: [{
+              view: context.getCurrentTexture().createView(),
+              loadOp: 'clear', storeOp: 'store',
+              clearValue: { r: 0.984, g: 0.972, b: 0.941, a: 1 }
+            }]
+          });
+          rpass.setPipeline(visPipe);
+          rpass.setBindGroup(0, makeVisBG(pp.read));
+          rpass.draw(6, 1, 0, 0);
+          rpass.end();
+          device.queue.submit([enc.finish()]);
+
+          hud.textContent = 'webgpu · ' + W + '² · ' + fps.get().toFixed(0) + ' fps';
+        });
+      }
+
+      // =======================================================================
+      // WebGL2 fragment-shader fallback. Same algorithm, fragment per cell.
+      // =======================================================================
+      function runWebGL2() {
+        shaderBox.textContent = window.PS_SHADER.paper_diffuse_aniso_glsl;
+        const { gl, quadVAO } = PS.gl.init(c);
+
+        // Concentration ping-pong as R32F (single-channel float).
+        let pp = PS.gl.makePingPong(gl, W, H, 'R32F');
+
+        // Fibre as RG8_SNORM (manually built since gl_core's createTex doesn't
+        // expose it — it's a one-off for this chapter).
+        const fibreTex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, fibreTex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8_SNORM, W, H, 0, gl.RG, gl.BYTE, fibreI8);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+
+        const stepProg = PS.gl.compile(gl, PS.gl.VS, window.PS_SHADER.paper_diffuse_aniso_glsl);
+        const visProg  = PS.gl.compile(gl, PS.gl.VS, window.PS_SHADER.paper_visualize_glsl);
+
+        function paintAt(px, py) {
+          const r = 6, S = r * 2;
+          const buf = new Float32Array(S * S);
+          for (let dy = 0; dy < S; dy++) {
+            for (let dx = 0; dx < S; dx++) {
+              const x = dx - r, y = dy - r;
+              const m = Math.max(0, 1 - Math.sqrt(x * x + y * y) / r);
+              buf[dy * S + dx] = m * 0.95;
+            }
+          }
+          gl.bindTexture(gl.TEXTURE_2D, pp.readTex);
+          gl.texSubImage2D(gl.TEXTURE_2D,
+            0, Math.max(0, Math.min(W - S, px - r)),
+               Math.max(0, Math.min(H - S, py - r)),
+            S, S, gl.RED, gl.FLOAT, buf);
+          gl.bindTexture(gl.TEXTURE_2D, null);
+        }
+
+        function step() {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, pp.writeFBO);
+          gl.viewport(0, 0, W, H);
+          gl.useProgram(stepProg);
+          gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, pp.readTex);
+          gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, fibreTex);
+          gl.uniform1i(gl.getUniformLocation(stepProg, 'u_conc'), 0);
+          gl.uniform1i(gl.getUniformLocation(stepProg, 'u_fibre'), 1);
+          gl.uniform2f(gl.getUniformLocation(stepProg, 'u_texel'), 1 / W, 1 / H);
+          gl.uniform1f(gl.getUniformLocation(stepProg, 'u_d_par'), P.d_par);
+          gl.uniform1f(gl.getUniformLocation(stepProg, 'u_d_per'), P.d_per);
+          gl.uniform1f(gl.getUniformLocation(stepProg, 'u_dt'),    P.dt);
+          PS.gl.drawFullscreen(gl, quadVAO);
+          pp.swap();
+        }
+
+        function render() {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          gl.viewport(0, 0, c.width, c.height);
+          gl.useProgram(visProg);
+          gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, pp.readTex);
+          gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, fibreTex);
+          gl.uniform1i(gl.getUniformLocation(visProg, 'u_conc'), 0);
+          gl.uniform1i(gl.getUniformLocation(visProg, 'u_fibre'), 1);
+          gl.uniform1f(gl.getUniformLocation(visProg, 'u_show_fibres'), P.show_fibres);
+          PS.gl.drawFullscreen(gl, quadVAO);
+        }
+
+        const fps = PS.fps();
+        PS.raf(function (dt) {
+          fps.update(dt);
+          if (P.restart) {
+            const zero = new Float32Array(W * H);
+            gl.bindTexture(gl.TEXTURE_2D, pp.readTex);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, W, H, 0, gl.RED, gl.FLOAT, zero);
+            gl.bindTexture(gl.TEXTURE_2D, pp.writeTex);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, W, H, 0, gl.RED, gl.FLOAT, zero);
+            P.restart = false;
+          }
+          if (P.painting && P.paintAt) paintAt(P.paintAt.x, P.paintAt.y);
+          step();
+          render();
+          hud.textContent = 'webgl2 · ' + W + '² · ' + fps.get().toFixed(0) + ' fps';
+        });
+      }
+
+      // =======================================================================
+      // CPU last-resort fallback. Tiny grid so the page never blanks out.
+      // =======================================================================
+      function runCPU() {
+        shaderBox.textContent = '/* CPU fallback — see runCPU() above */';
+        const cw = 96, ch = 96;
+        const cx2 = c.getContext('2d');
+        let A = new Float32Array(cw * ch);
+        let B = new Float32Array(cw * ch);
+        const fib = new Float32Array(cw * ch * 2);
+        for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) {
+          const ang = Math.sin(x * 0.10) + Math.cos(y * 0.09);
+          fib[(y * cw + x) * 2]     = Math.cos(ang);
+          fib[(y * cw + x) * 2 + 1] = Math.sin(ang);
+        }
+        function step() {
+          function idx(x, y) {
+            return Math.max(0, Math.min(cw - 1, x)) +
+                   Math.max(0, Math.min(ch - 1, y)) * cw;
+          }
+          for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) {
+            const c0 = A[idx(x, y)];
+            const cE = A[idx(x + 1, y)], cW = A[idx(x - 1, y)];
+            const cN = A[idx(x, y - 1)], cS = A[idx(x, y + 1)];
+            const cNE = A[idx(x + 1, y - 1)], cNW = A[idx(x - 1, y - 1)];
+            const cSE = A[idx(x + 1, y + 1)], cSW = A[idx(x - 1, y + 1)];
+            const fx = fib[(y * cw + x) * 2], fy = fib[(y * cw + x) * 2 + 1];
+            const Dxx = P.d_par * fx * fx + P.d_per * (1 - fx * fx);
+            const Dyy = P.d_par * fy * fy + P.d_per * (1 - fy * fy);
+            const Dxy = (P.d_par - P.d_per) * fx * fy;
+            const dxx = cE - 2 * c0 + cW;
+            const dyy = cS - 2 * c0 + cN;
+            const dxy = (cNE - cNW - cSE + cSW) * 0.25;
+            B[idx(x, y)] = c0 + P.dt * (Dxx * dxx + Dyy * dyy + 2 * Dxy * dxy);
+          }
+          const t = A; A = B; B = t;
+        }
+        const id = cx2.createImageData(cw, ch);
+        const tmp = document.createElement('canvas');
+        tmp.width = cw; tmp.height = ch;
+        const tcx = tmp.getContext('2d');
+        function render() {
+          for (let i = 0; i < cw * ch; i++) {
+            const m = Math.max(0, Math.min(1, A[i]));
+            id.data[i * 4]     = (1 - m) * 251 + m * 18;
+            id.data[i * 4 + 1] = (1 - m) * 248 + m * 26;
+            id.data[i * 4 + 2] = (1 - m) * 240 + m * 46;
+            id.data[i * 4 + 3] = 255;
+          }
+          tcx.putImageData(id, 0, 0);
+          cx2.imageSmoothingEnabled = false;
+          cx2.clearRect(0, 0, c.width, c.height);
+          cx2.drawImage(tmp, 0, 0, c.width, c.height);
+        }
+        PS.raf(function () {
+          if (P.restart) { A.fill(0); B.fill(0); P.restart = false; }
+          if (P.painting && P.paintAt) {
+            const sx = (P.paintAt.x * cw / W) | 0;
+            const sy = (P.paintAt.y * ch / H) | 0;
+            for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) {
+              const x = sx + dx, y = sy + dy;
+              if (x < 0 || y < 0 || x >= cw || y >= ch) continue;
+              const m = Math.max(0, 1 - Math.sqrt(dx * dx + dy * dy) / 3);
+              A[y * cw + x] = Math.min(1, A[y * cw + x] + m * 0.4);
+            }
+          }
+          step();
+          render();
+          hud.textContent = 'cpu fallback · ' + cw + '² · slow path';
+        });
+      }
+    </script>
+
+    <h2>What to look for</h2>
+    <ol>
+      <li>Drop a single blob with a slow click. With <code>D∥ = 0.85</code> and <code>D⊥ = 0.04</code> the spread is dramatically anisotropic — the blob stretches into an ellipse along the local fibre direction.</li>
+      <li>Set both rates equal (e.g. 0.4 / 0.4) and drop another blob. Now you have plain isotropic diffusion: a perfect circle.</li>
+      <li>Toggle "show fibres". The arrow overlay shows the orientation field; the ellipse always lines up with whatever the local fibre direction is at the cell where you dropped the blob.</li>
+      <li>Drag the time-step slider down if values explode. Anisotropic diffusion has a tighter CFL bound than the isotropic case — practical kernels in production cap <code>dt</code> based on max(<code>D∥</code>, <code>D⊥</code>).</li>
+    </ol>
 
     <div class="callout">
-      <span class="label">how to see it</span>
-      Run advanced chapter 12 (the realistic paint app), enable
-      anisotropy, paint a single round drop, and watch it dry. The drop
-      will not stay round — it will lobe along the fibre direction
-      visible in the paper-overlay toggle.
+      <span class="label">why this matters for paint</span>
+      Watercolour rolls along fibre channels. The same mechanism is why a wash
+      laid on rough paper has visible "tracks", and why a brush stroke on
+      cold-press paper feathers more in one direction than the other. Without
+      the tensor formulation you can't get that look at all — even a perfect
+      shallow-water solver will give you circular halos instead of feathered
+      ones.
     </div>
+
+    <h2>What's next</h2>
+    <p>
+      Chapter 09 stacks pigments: glazes, lifting, and per-layer spectral
+      Kubelka-Munk. The diffusion kernel from this chapter runs once per
+      pigment layer in a real engine.
+    </p>
   </main>
 </div>
 
@@ -85,6 +494,15 @@
   PS.sidebar.installChapterNav('a08');
   PS.advanced.selectBackend().then(function (info) {
     PS.advanced.banner(document.getElementById('capsBanner'), info);
+  });
+  PS.sourceView.mount({
+    scriptId: 'demo-a08',
+    panelEl: document.getElementById('src'),
+    ctx: {
+      canvas: document.getElementById('c'),
+      controlsEl: document.getElementById('ctrls'),
+      PS: window.PS
+    }
   });
 </script>
 </body>
