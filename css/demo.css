@@ -145,6 +145,22 @@
   padding: 14px 16px;
   overflow-x: auto;
 }
+/* Reset the inline-<code> styling from site.css so it doesn't bleed into
+   the syntax-highlighted source panel. site.css's `main.content code` rule
+   is intended for inline prose snippets, but our <pre><code> structure
+   inherits it too — without this reset, the dark panel is overpainted
+   with the cream --code-bg and the dark-tuned tokens become unreadable.
+   The `pre code` descendant ties site.css's specificity (one class, two
+   types) so this rule wins via cascade order rather than !important. */
+.demo-source-panel pre code {
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
+  /* `inherit` would chain through <pre>, which has its own UA-default
+     font-family: monospace, so we set the panel font directly here. */
+  font-family: var(--font-mono);
+  font-size: inherit;
+}
 .demo-source-panel pre {
   margin: 0;
   white-space: pre;
