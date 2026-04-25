@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>A·08 · Paper-coupled transport — paint-sim</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../css/site.css">
+
+<script src="../lib/core.js"></script>
+<script src="../lib/sidebar.js"></script>
+<script src="../lib/advanced/caps.js"></script>
+</head>
+<body>
+<div class="page">
+  <aside id="sidebar"></aside>
+
+  <main class="content">
+    <h1>Paper-coupled transport</h1>
+    <p class="subtitle">Advanced 08 · Anisotropic, fibre-aligned diffusion</p>
+
+    <div id="capsBanner"></div>
+
+    <p>
+      Watercolour paper is not a uniform sponge. Its fibres run mostly in
+      one direction (laid down during the pulp-pressing step) and the
+      surface relief has its own grain. Real strokes tend to "feather"
+      with the grain — a long horizontal stroke spreads more vertically
+      than horizontally, or vice versa, because water rolls along fibres
+      faster than it crosses them.
+    </p>
+
+    <h2>Two extra fields</h2>
+    <ul>
+      <li><strong>Fibre direction</strong> — a unit vector per cell, encoded as <code>(cosθ, sinθ)</code> in an RG32F texture. Generated procedurally from a smooth noise field plus a global preferred direction.</li>
+      <li><strong>Anisotropy</strong> — a scalar in <code>[0, 1]</code>. 0 = isotropic (round halos); 1 = "all the spread is along the fibre".</li>
+    </ul>
+
+    <h2>The diffusion stencil becomes anisotropic</h2>
+    <p>
+      Foundational <code>capillary.js</code> uses a 5-point Laplacian.
+      To make diffusion direction-dependent, we replace it with the
+      anisotropic-diffusion equation:
+    </p>
+    <div class="formula">
+      ∂w/∂t = ∇·(D ∇w),&nbsp;&nbsp; D = R(θ)·diag(d<sub>‖</sub>, d<sub>⊥</sub>)·R(θ)<sup>T</sup>
+    </div>
+    <p>
+      where <code>d<sub>‖</sub></code> is the diffusion coefficient along
+      the fibre and <code>d<sub>⊥</sub></code> across it. With the
+      anisotropy slider at 0, both equal one and we recover isotropic
+      diffusion. With it at 1, <code>d<sub>⊥</sub></code> goes near zero
+      and water spreads almost only along the fibre.
+    </p>
+
+    <h2>Discretising</h2>
+    <p>
+      The classic discretisation uses 9-point stencils with weights
+      derived from the local D matrix. The shader reads the four nearest
+      neighbours plus four diagonals and applies the weights — about
+      twice the work of the 5-point version, easily handled at 1024² on
+      a modern GPU.
+    </p>
+
+    <h2>Visual effect</h2>
+    <p>
+      With anisotropy on a "rough" paper preset (fibre direction:
+      slightly diagonal), wet-on-wet bleeds form elongated lobes pointed
+      along the fibre. Combine that with the chapter-04 Stam projection
+      and you get a sim that looks indistinguishable from real
+      watercolour scans for many subjects.
+    </p>
+
+    <div class="callout">
+      <span class="label">how to see it</span>
+      Run advanced chapter 12 (the realistic paint app), enable
+      anisotropy, paint a single round drop, and watch it dry. The drop
+      will not stay round — it will lobe along the fibre direction
+      visible in the paper-overlay toggle.
+    </div>
+  </main>
+</div>
+
+<script>
+  PS.sidebar.inject('a08');
+  PS.sidebar.installChapterNav('a08');
+  PS.advanced.selectBackend().then(function (info) {
+    PS.advanced.banner(document.getElementById('capsBanner'), info);
+  });
+</script>
+</body>
+</html>

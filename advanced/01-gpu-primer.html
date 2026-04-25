@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>A·01 · GPU primer — paint-sim</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../css/site.css">
+<link rel="stylesheet" href="../css/demo.css">
+
+<script src="../lib/core.js"></script>
+<script src="../lib/sidebar.js"></script>
+<script src="../lib/advanced/caps.js"></script>
+</head>
+<body>
+<div class="page">
+  <aside id="sidebar"></aside>
+
+  <main class="content">
+    <h1>GPU primer</h1>
+    <p class="subtitle">Advanced 01 · WebGPU compute &amp; the ping-pong pattern</p>
+
+    <div id="capsBanner"></div>
+
+    <h2>The mental model</h2>
+    <p>
+      Every step of the watercolour sim is a per-cell function of the
+      local neighbourhood. That's the GPU's home turf. We replace
+      <code>for</code> loops over <code>Float32Array</code>s with parallel
+      kernels that the GPU dispatches across thousands of cells at once.
+    </p>
+    <p>
+      Two GPU APIs matter here:
+    </p>
+    <ul>
+      <li><strong>WebGL2 fragment shaders</strong> — the older approach. We "compute" by drawing a fullscreen quad; the per-pixel fragment shader runs once per output cell. This is what the foundational track's chapter 11 uses.</li>
+      <li><strong>WebGPU compute shaders</strong> — the modern approach. We dispatch <em>compute pipelines</em> that don't need the rasteriser at all. Shaders read and write storage buffers/textures freely, organised into <em>workgroups</em> of (typically) 8×8 = 64 threads. Workgroups can share fast on-chip memory.</li>
+    </ul>
+
+    <h2>Why workgroups?</h2>
+    <p>
+      A workgroup is a set of threads that the hardware schedules
+      together. They share L1-style memory, can synchronise via barriers,
+      and are mapped onto the GPU's SIMD lanes. Choosing 8×8 = 64 means
+      one workgroup fits a single warp/wavefront on most GPUs, so the
+      driver doesn't have to do extra splitting.
+    </p>
+
+    <h2>The ping-pong pattern</h2>
+    <p>
+      A single shader pass cannot read from and write to the same texture
+      reliably. So for any field that updates in-place (water height,
+      velocity, pigment concentration) we keep <em>two</em> textures and
+      alternate. Read from <code>tA</code>, write to <code>tB</code>;
+      next pass, read from <code>tB</code>, write to <code>tA</code>. The
+      helper <code>PS.gl.makePingPong()</code> does the bookkeeping.
+    </p>
+    <p>
+      For WebGPU storage textures the same pattern applies; we just bind
+      <code>storageTextures</code> instead of <code>framebuffers</code>.
+    </p>
+
+    <h2>The fullscreen quad</h2>
+    <p>
+      For WebGL2 we always render into a framebuffer with a single 4-vertex
+      triangle strip in clip space. The vertex shader is trivial and
+      shared across every pass. For WebGPU compute we don't have a "quad"
+      — we just dispatch one thread per cell.
+    </p>
+
+    <h2>Profiling</h2>
+    <p>
+      Each advanced chapter that ships a working pass exposes an fps
+      readout. WebGPU also has timestamp queries (when the
+      <code>timestamp-query</code> feature is enabled), but file://-only
+      users sometimes don't get that feature. We rely on
+      <code>performance.now()</code> deltas and the smoothed
+      <code>PS.fps()</code> tracker.
+    </p>
+
+    <div class="callout">
+      <span class="label">read this once</span>
+      The simulation pipeline is the same code in three flavours: the
+      readable CPU version in <code>lib/*</code>, the WebGL2 port in
+      <code>lib/gl/*</code>, and the WebGPU port in
+      <code>lib/advanced/*</code> with its shaders in
+      <code>shaders/wgsl/*</code>. Reading them side-by-side is the
+      fastest way to see what changes between the three.
+    </div>
+
+    <h2>What's next</h2>
+    <p>
+      Chapter 02 sets up the spectral colour pipeline — the foundation
+      every other advanced chapter depends on.
+    </p>
+  </main>
+</div>
+
+<script>
+  PS.sidebar.inject('a01');
+  PS.sidebar.installChapterNav('a01');
+  PS.advanced.selectBackend().then(function (info) {
+    PS.advanced.banner(document.getElementById('capsBanner'), info);
+  });
+</script>
+</body>
+</html>

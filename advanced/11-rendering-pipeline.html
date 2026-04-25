@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>A·11 · Rendering pipeline — paint-sim</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../css/site.css">
+
+<script src="../lib/core.js"></script>
+<script src="../lib/sidebar.js"></script>
+<script src="../lib/advanced/caps.js"></script>
+</head>
+<body>
+<div class="page">
+  <aside id="sidebar"></aside>
+
+  <main class="content">
+    <h1>Rendering pipeline</h1>
+    <p class="subtitle">Advanced 11 · Spectral → XYZ → tonemap → display</p>
+
+    <div id="capsBanner"></div>
+
+    <p>
+      The end of the spectral pipeline. Once we've done all the K-M math
+      in 31 bands, we have a per-pixel <em>reflectance spectrum</em>.
+      To put pixels on a display we have to convert that to sRGB, which
+      involves three more passes:
+    </p>
+    <ol>
+      <li>Multiply the reflectance by the illuminant (D65) and integrate against the CIE 1931 2° observer's <em>x̄, ȳ, z̄</em> — getting CIE XYZ.</li>
+      <li>Convert XYZ to linear sRGB with the standard matrix.</li>
+      <li>Tonemap (compress out-of-gamut highlights and very dark shadows) and encode through the sRGB transfer function.</li>
+    </ol>
+
+    <h2>Tonemapping options</h2>
+    <ul>
+      <li><strong>Linear (no tonemap)</strong> — display the linear value clipped to [0, 1]. Looks fine on muted scenes; clips visibly on saturated paints.</li>
+      <li><strong>Reinhard</strong> — <code>x / (1 + x)</code> per channel. Soft compression, slight desaturation.</li>
+      <li><strong>ACES (filmic)</strong> — the curve used in modern film/games. Maintains saturation, compresses highlights cleanly.</li>
+    </ul>
+
+    <h2>Why this matters for watercolour</h2>
+    <p>
+      Pigments like Phthalo Blue mixed with Burnt Sienna can produce
+      very dense darks where Y &lt; 0.02. Without tonemapping these get
+      crushed to black; with Reinhard or ACES they retain their colour
+      cast. The dramatic skies in atmospheric watercolour scans depend
+      on this kind of toe handling.
+    </p>
+
+    <h2>White-point control</h2>
+    <p>
+      Real watercolour reference photos are taken under different
+      lighting. Adding a white-point slider lets you simulate viewing
+      under D50 (warmer, museum-typical) vs D65 (cooler, screen
+      default). The conversion is just XYZ scaling by the chromatic
+      adaptation matrix (Bradford transform) before the XYZ→linear
+      sRGB step.
+    </p>
+
+    <h2>Pipeline diagram</h2>
+    <div class="formula">
+      reflectance R(λ) [31 bands]<br>
+      &nbsp;&nbsp;|&nbsp; · D65(λ) and CIE 2° observer<br>
+      CIE XYZ<br>
+      &nbsp;&nbsp;|&nbsp; chromatic adaptation (D65 → display white)<br>
+      adapted XYZ<br>
+      &nbsp;&nbsp;|&nbsp; XYZ → linear sRGB matrix<br>
+      linear sRGB<br>
+      &nbsp;&nbsp;|&nbsp; tonemap (linear / Reinhard / ACES)<br>
+      tonemapped linear sRGB<br>
+      &nbsp;&nbsp;|&nbsp; sRGB encode<br>
+      display sRGB
+    </div>
+
+    <h2>Implementation</h2>
+    <p>
+      Everything except the XYZ → linear sRGB matrix is per-pixel and
+      runs in a single fragment shader (or a single compute pass on
+      WebGPU). The pre-multiplied "spectrum × CMF × illuminant" tables
+      are baked into a 31×3 lookup once at startup.
+    </p>
+  </main>
+</div>
+
+<script>
+  PS.sidebar.inject('a11');
+  PS.sidebar.installChapterNav('a11');
+  PS.advanced.selectBackend().then(function (info) {
+    PS.advanced.banner(document.getElementById('capsBanner'), info);
+  });
+</script>
+</body>
+</html>

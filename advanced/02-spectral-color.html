@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>A·02 · Spectral colour — paint-sim</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../css/site.css">
+<link rel="stylesheet" href="../css/demo.css">
+
+<script src="../lib/core.js"></script>
+<script src="../lib/color.js"></script>
+<script src="../lib/controls.js"></script>
+<script src="../lib/source_view.js"></script>
+<script src="../lib/sidebar.js"></script>
+<script src="../assets/cie1931_cmf.json.js"></script>
+<script src="../lib/advanced/caps.js"></script>
+<script src="../lib/advanced/spectral.js"></script>
+</head>
+<body>
+<div class="page">
+  <aside id="sidebar"></aside>
+
+  <main class="content">
+    <h1>Spectral colour</h1>
+    <p class="subtitle">Advanced 02 · sRGB ↔ 31 bands ↔ CIE 1931 ↔ sRGB</p>
+
+    <div id="capsBanner"></div>
+
+    <p>
+      The whole reason chapter 04 of the foundations failed to make blue
+      + yellow into green is that three RGB channels are <em>not enough
+      wavelengths</em>. Real paint physics happens at every wavelength of
+      visible light. To model it honestly we need to track many bands —
+      31 of them at 10 nm steps from 400 to 700 nm is the practical
+      sweet spot.
+    </p>
+
+    <h2>The pipeline</h2>
+    <div class="formula">
+      sRGB → linear RGB → upsample → reflectance R(λ)<br>
+      R(λ) · D65(λ) → integrate against x̄, ȳ, z̄(λ) → CIE XYZ<br>
+      CIE XYZ → linear RGB → sRGB
+    </div>
+    <p>
+      Spectral upsampling is the trickiest part. We take a linear RGB
+      triple and emit a spectral reflectance whose CIE-integrated colour
+      matches the input. There are several published methods (Smits 1999,
+      Mallett &amp; Yuksel 2019, Jakob &amp; Hanika 2019). We use a tiny
+      Gaussian-basis fit here:
+    </p>
+    <div class="formula">
+      R(λ) = clamp(r·B<sub>R</sub>(λ) + g·B<sub>G</sub>(λ) + b·B<sub>B</sub>(λ), 0, 1)
+    </div>
+    <p>
+      where each B is a smooth Gaussian centred near the peak sensitivity
+      of the corresponding cone. It's much smaller than the real Jakob &amp;
+      Hanika LUT and good enough to make spectral K-M convincing.
+    </p>
+
+    <h2>The demo: round-trip an arbitrary sRGB colour</h2>
+    <p>
+      Pick a colour. We upsample it to a spectrum, plot it, then push it
+      through CIE 1931 + D65 to get back to sRGB. The two swatches at the
+      bottom should match. The small ΔE you see is the round-trip error
+      from the basis fit.
+    </p>
+
+    <div class="demo">
+      <div class="demo-stage">
+        <canvas id="c" width="540" height="320"></canvas>
+        <div class="demo-controls" id="ctrls"></div>
+      </div>
+      <div class="demo-source-panel" id="src"></div>
+    </div>
+
+    <script type="text/plain" id="demo-a02">
+      const c = ctx.canvas;
+      const cx = c.getContext('2d');
+      const PS = ctx.PS;
+
+      let hex = '#48a8ff';
+
+      PS.controls.color(ctx.controlsEl, {
+        label: 'sRGB input', value: hex,
+        onChange: function (v) { hex = v; render(); }
+      });
+
+      function plotSpectrum(spectrum, x0, y0, w, h, label) {
+        // Frame.
+        cx.fillStyle = '#fff';
+        cx.fillRect(x0, y0, w, h);
+        cx.strokeStyle = '#cdc7b6';
+        cx.strokeRect(x0, y0, w, h);
+        // X-axis labels (just the endpoints).
+        cx.fillStyle = '#5e5b55';
+        cx.font = '11px var(--font-mono)';
+        cx.fillText('400 nm', x0 + 2, y0 + h + 12);
+        cx.fillText('700 nm', x0 + w - 38, y0 + h + 12);
+        cx.fillText(label, x0, y0 - 4);
+        // Curve.
+        cx.beginPath();
+        for (let i = 0; i < 31; i++) {
+          const x = x0 + (i / 30) * w;
+          const y = y0 + h - spectrum[i] * h;
+          if (i === 0) cx.moveTo(x, y); else cx.lineTo(x, y);
+        }
+        cx.strokeStyle = '#2b6cb0';
+        cx.lineWidth = 1.5;
+        cx.stroke();
+      }
+
+      function swatch(rgb, x, y, w, h, label) {
+        const hex = PS.color.rgbToHex(rgb);
+        cx.fillStyle = hex;
+        cx.fillRect(x, y, w, h);
+        cx.strokeStyle = '#cdc7b6';
+        cx.strokeRect(x, y, w, h);
+        cx.fillStyle = '#1f2026';
+        cx.font = '12px var(--font-mono)';
+        cx.fillText(label + '  ' + hex, x, y + h + 14);
+      }
+
+      function render() {
+        cx.fillStyle = '#fbf8f0';
+        cx.fillRect(0, 0, c.width, c.height);
+
+        const srgb = PS.color.hexToRgb(hex);
+        const lin = [
+          PS.color.srgbToLinear(srgb[0]),
+          PS.color.srgbToLinear(srgb[1]),
+          PS.color.srgbToLinear(srgb[2])
+        ];
+        const spec = PS.spectral.upsample(lin);
+
+        plotSpectrum(spec, 30, 28, 480, 160, 'reflectance R(λ)');
+
+        const rt = PS.spectral.roundTripSrgb(srgb);
+        swatch(srgb, 30, 220, 130, 50, 'input');
+        swatch(rt,   170, 220, 130, 50, 'after round-trip');
+
+        // Compute a simple ΔE in linear RGB (good enough as a sanity check).
+        const dr = srgb[0] - rt[0];
+        const dg = srgb[1] - rt[1];
+        const db = srgb[2] - rt[2];
+        const dE = Math.sqrt(dr*dr + dg*dg + db*db) * 100;
+        cx.fillStyle = '#1f2026';
+        cx.font = '13px var(--font-mono)';
+        cx.fillText('round-trip error: ' + dE.toFixed(2) + ' (linear sRGB · 100)', 320, 248);
+      }
+
+      render();
+    </script>
+
+    <h2>Things to try</h2>
+    <ul>
+      <li>Pick a saturated red. The spectrum has a strong peak in the long-wavelength end and almost nothing in the blue.</li>
+      <li>Pick a near-black. The spectrum sags toward zero everywhere — there's almost no reflectance.</li>
+      <li>Pick a saturated green. Notice the spectrum has a peak right where the cone-based <code>ȳ</code> matching function does — hence "green".</li>
+      <li>Watch the round-trip error: it's largest for very saturated primaries (the basis fit tradeoff). Greys round-trip almost perfectly.</li>
+    </ul>
+
+    <div class="callout">
+      <span class="label">why a basis-fit, not a LUT</span>
+      The Jakob &amp; Hanika 2019 LUT is more accurate (and more expensive
+      — about 1 MB of float data). For a teaching project, the
+      Gaussian-basis approach lives in 50 lines, makes the pipeline easy
+      to inspect, and still produces blue + yellow → green in chapter 03.
+      Once you understand the pipeline, swapping in a LUT is a one-file
+      change.
+    </div>
+
+    <h2>What's next</h2>
+    <p>
+      Chapter 03 puts spectral colour to work: same K-M math as the
+      foundational track, but applied per band. That's the chapter where
+      the full point of all this finally pays off.
+    </p>
+  </main>
+</div>
+
+<script>
+  PS.sidebar.inject('a02');
+  PS.sidebar.installChapterNav('a02');
+  PS.advanced.selectBackend().then(function (info) {
+    PS.advanced.banner(document.getElementById('capsBanner'), info);
+  });
+  PS.sourceView.mount({
+    scriptId: 'demo-a02',
+    panelEl: document.getElementById('src'),
+    ctx: {
+      canvas: document.getElementById('c'),
+      controlsEl: document.getElementById('ctrls'),
+      PS: window.PS
+    }
+  });
+</script>
+</body>
+</html>

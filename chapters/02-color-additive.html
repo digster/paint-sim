@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>02 · RGB additive mixing — paint-sim</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../css/site.css">
+<link rel="stylesheet" href="../css/demo.css">
+
+<script src="../lib/core.js"></script>
+<script src="../lib/color.js"></script>
+<script src="../lib/controls.js"></script>
+<script src="../lib/source_view.js"></script>
+<script src="../lib/sidebar.js"></script>
+</head>
+<body>
+<div class="page">
+  <aside id="sidebar"></aside>
+
+  <main class="content">
+    <h1>RGB additive mixing</h1>
+    <p class="subtitle">Chapter 02 · Foundations</p>
+
+    <p>
+      Computer screens emit light. Each pixel has three sub-pixels — red,
+      green, blue — that glow with different intensities. Your eye adds
+      those intensities together. Two beams of light overlapping make
+      <em>more</em> light, never less. That's <strong>additive
+      mixing</strong>.
+    </p>
+
+    <p>
+      But there's a catch. The <code>r, g, b</code> values your code stores
+      (and that the canvas accepts) aren't actually proportional to light
+      intensity. They are <strong>sRGB-encoded</strong> — they've been put
+      through a perceptual curve so that 8-bit precision can cover the wide
+      dynamic range your eyes care about. If you average two sRGB values
+      directly, you don't get the colour of the two lights mixed together —
+      you get something darker.
+    </p>
+
+    <h2>The fix: convert to linear, mix, convert back</h2>
+    <div class="formula">
+      linearMix(a, b, t) = sRGBdecode(<br>
+      &nbsp;&nbsp;lerp(<br>
+      &nbsp;&nbsp;&nbsp;&nbsp;sRGBencode⁻¹(a),<br>
+      &nbsp;&nbsp;&nbsp;&nbsp;sRGBencode⁻¹(b),<br>
+      &nbsp;&nbsp;&nbsp;&nbsp;t<br>
+      &nbsp;&nbsp;)<br>
+      )
+    </div>
+
+    <p>
+      The exact piecewise-sRGB transfer function lives in
+      <code>lib/color.js</code> as <code>srgbToLinear</code> and
+      <code>linearToSrgb</code>. Most online tutorials approximate it as
+      <code>pow(c, 2.2)</code>; that's close-enough for thumbnails and
+      visibly wrong for paint mixing.
+    </p>
+
+    <h2>The demo</h2>
+    <p>
+      Pick two colours and watch them mix three ways. The middle ramp is
+      naive sRGB averaging (what most beginner code does). The right ramp
+      is correct linear-light mixing. The difference is most visible in the
+      middle of the gradient.
+    </p>
+
+    <div class="demo">
+      <div class="demo-stage">
+        <canvas id="c" width="480" height="220"></canvas>
+        <div class="demo-controls" id="ctrls"></div>
+      </div>
+      <div class="demo-source-panel" id="src"></div>
+    </div>
+
+    <script type="text/plain" id="demo-02">
+      const c = ctx.canvas;
+      const cx = c.getContext('2d');
+
+      // Default endpoints: a saturated yellow + a saturated blue. The midpoint
+      // is where naive sRGB mixing famously goes muddy.
+      let aHex = '#ffdd00';
+      let bHex = '#0044bb';
+
+      ctx.PS.controls.color(ctx.controlsEl, {
+        label: 'colour A', value: aHex,
+        onChange: function (v) { aHex = v; render(); }
+      });
+      ctx.PS.controls.color(ctx.controlsEl, {
+        label: 'colour B', value: bHex,
+        onChange: function (v) { bHex = v; render(); }
+      });
+
+      function fillBand(y, h, mixer) {
+        // Draw a horizontal strip with a gradient produced by `mixer(t)`.
+        // We sample at every column for an exact result — no canvas
+        // gradient API, which would itself do sRGB-space interpolation
+        // and obscure the lesson.
+        const w = c.width;
+        const id = cx.createImageData(w, h);
+        const data = id.data;
+        for (let x = 0; x < w; x++) {
+          const t = x / (w - 1);
+          const rgb = mixer(t);
+          for (let yy = 0; yy < h; yy++) {
+            const p = (yy * w + x) * 4;
+            data[p]     = (rgb[0] * 255 + 0.5) | 0;
+            data[p + 1] = (rgb[1] * 255 + 0.5) | 0;
+            data[p + 2] = (rgb[2] * 255 + 0.5) | 0;
+            data[p + 3] = 255;
+          }
+        }
+        cx.putImageData(id, 0, y);
+      }
+
+      function label(text, y) {
+        cx.fillStyle = '#1f2026';
+        cx.font = '13px -apple-system, sans-serif';
+        cx.fillText(text, 8, y);
+      }
+
+      function render() {
+        cx.fillStyle = '#fff';
+        cx.fillRect(0, 0, c.width, c.height);
+        const a = ctx.PS.color.hexToRgb(aHex);
+        const b = ctx.PS.color.hexToRgb(bHex);
+        // Top band: pure linear interpolation in sRGB space (the WRONG way).
+        fillBand(20, 50, function (t) { return ctx.PS.color.mixSrgb(a, b, t); });
+        label('naive sRGB mix (wrong)', 16);
+        // Bottom band: linear-light mix (the RIGHT way for additive light).
+        fillBand(110, 50, function (t) { return ctx.PS.color.mixLinear(a, b, t); });
+        label('linear-light mix (correct for additive)', 106);
+        // Marker at midpoint so you can see the discrepancy at-a-glance.
+        cx.strokeStyle = 'rgba(0,0,0,0.4)';
+        cx.beginPath();
+        cx.moveTo(c.width * 0.5, 12); cx.lineTo(c.width * 0.5, 170);
+        cx.stroke();
+      }
+
+      render();
+    </script>
+
+    <h2>What to look for</h2>
+    <ul>
+      <li>The midpoint of the naive mix is markedly darker than the linear-light midpoint, especially with saturated complements (yellow + blue is a vivid example).</li>
+      <li>Try two greys (e.g. <code>#404040</code> and <code>#a0a0a0</code>). The difference is small in the grays — sRGB encoding isn't fighting you as hard there.</li>
+      <li>This is <em>only</em> right for mixing light. Paint mixing is subtractive and obeys different physics — that's chapter 03 and 04.</li>
+    </ul>
+
+    <div class="callout">
+      <span class="label">why this matters</span>
+      Every time we do bilinear sampling, alpha compositing, brush
+      anti-aliasing, or Kubelka-Munk, we are mixing colour. If our mix is in
+      sRGB space, the result is wrong. The canvas <code>2d</code> context
+      does its built-in operations in sRGB, which is why some watercolour
+      "demos" online look muddy: they're fighting sRGB the entire frame.
+    </div>
+
+    <h2>What's next</h2>
+    <p>
+      Chapter 03 looks at the other half of the mixing puzzle — what
+      happens when two coloured filters are stacked. That's the
+      <em>subtractive</em> model people reach for when "additive" doesn't
+      match their intuition about paint.
+    </p>
+  </main>
+</div>
+
+<script>
+  PS.sidebar.inject('02');
+  PS.sidebar.installChapterNav('02');
+  PS.sourceView.mount({
+    scriptId: 'demo-02',
+    panelEl: document.getElementById('src'),
+    ctx: {
+      canvas: document.getElementById('c'),
+      controlsEl: document.getElementById('ctrls'),
+      PS: window.PS
+    }
+  });
+</script>
+</body>
+</html>

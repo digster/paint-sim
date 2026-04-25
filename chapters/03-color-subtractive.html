@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>03 · Subtractive (CMY) — paint-sim</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../css/site.css">
+<link rel="stylesheet" href="../css/demo.css">
+
+<script src="../lib/core.js"></script>
+<script src="../lib/color.js"></script>
+<script src="../lib/controls.js"></script>
+<script src="../lib/source_view.js"></script>
+<script src="../lib/sidebar.js"></script>
+</head>
+<body>
+<div class="page">
+  <aside id="sidebar"></aside>
+
+  <main class="content">
+    <h1>Subtractive (CMY) mixing</h1>
+    <p class="subtitle">Chapter 03 · Foundations</p>
+
+    <p>
+      Paint is the opposite of light. A red beam <em>adds</em> red to your
+      eye; red paint <em>subtracts</em> everything but red from the white
+      light bouncing off it. Stack two pigments and each one removes some
+      of the wavelengths that the other one let through. The remaining
+      light is the colour you see.
+    </p>
+
+    <p>
+      The classic engineer's first model: invert RGB to CMY, multiply, then
+      invert back. <code>cyan = 1 - red</code>, <code>magenta = 1 -
+      green</code>, <code>yellow = 1 - blue</code>. Stacking two layers
+      gives <code>1 - (1 - r₁)(1 - r₂)</code> per channel.
+    </p>
+
+    <div class="formula">
+      mix_subtractive(a, b) = 1 - (1 - a) * (1 - b)   // per channel<br>
+      // Equivalently:  CMY_mix = CMYa + CMYb - CMYa*CMYb
+    </div>
+
+    <p>
+      This <em>is</em> better than additive averaging for paint. It darkens
+      where pigments overlap, lightens where they don't, and gives a
+      reasonable-looking ramp between yellow and red. But try it with
+      yellow and blue.
+    </p>
+
+    <h2>The demo</h2>
+    <p>
+      Three side-by-side ramps for the same two endpoints:
+      <strong>naive sRGB</strong>, <strong>linear-light averaging</strong>,
+      and <strong>CMY-multiply</strong>. The third behaves more like real
+      paint — but it still has problems we'll fix in chapter 04 with
+      Kubelka-Munk.
+    </p>
+
+    <div class="demo">
+      <div class="demo-stage">
+        <canvas id="c" width="540" height="280"></canvas>
+        <div class="demo-controls" id="ctrls"></div>
+      </div>
+      <div class="demo-source-panel" id="src"></div>
+    </div>
+
+    <script type="text/plain" id="demo-03">
+      const c = ctx.canvas;
+      const cx = c.getContext('2d');
+
+      // Yellow + blue is the classic test: subtractive mixing should give
+      // green; CMY-multiply gets close-ish; sRGB averaging gives gray.
+      let aHex = '#ffdd00';
+      let bHex = '#1844aa';
+
+      ctx.PS.controls.color(ctx.controlsEl, {
+        label: 'colour A', value: aHex,
+        onChange: function (v) { aHex = v; render(); }
+      });
+      ctx.PS.controls.color(ctx.controlsEl, {
+        label: 'colour B', value: bHex,
+        onChange: function (v) { bHex = v; render(); }
+      });
+
+      // CMY-multiply: invert each channel to CMY, lerp in linear CMY space,
+      // invert back. We do the lerp in linear-light to be honest -- you can
+      // try the sRGB version by removing the srgbToLinear / linearToSrgb
+      // calls and you'll see it goes even muddier.
+      function mixCmyMultiply(a, b, t) {
+        const al = [
+          ctx.PS.color.srgbToLinear(a[0]),
+          ctx.PS.color.srgbToLinear(a[1]),
+          ctx.PS.color.srgbToLinear(a[2])
+        ];
+        const bl = [
+          ctx.PS.color.srgbToLinear(b[0]),
+          ctx.PS.color.srgbToLinear(b[1]),
+          ctx.PS.color.srgbToLinear(b[2])
+        ];
+        // CMY = 1 - linearRGB. Lerp in CMY (still linear-light) and invert.
+        const cm = [
+          (1 - al[0]) * (1 - t) + (1 - bl[0]) * t,
+          (1 - al[1]) * (1 - t) + (1 - bl[1]) * t,
+          (1 - al[2]) * (1 - t) + (1 - bl[2]) * t
+        ];
+        const lin = [1 - cm[0], 1 - cm[1], 1 - cm[2]];
+        return [
+          ctx.PS.color.linearToSrgb(lin[0]),
+          ctx.PS.color.linearToSrgb(lin[1]),
+          ctx.PS.color.linearToSrgb(lin[2])
+        ];
+      }
+
+      function fillBand(y, h, mixer) {
+        const w = c.width;
+        const id = cx.createImageData(w, h);
+        const data = id.data;
+        for (let x = 0; x < w; x++) {
+          const t = x / (w - 1);
+          const rgb = mixer(t);
+          for (let yy = 0; yy < h; yy++) {
+            const p = (yy * w + x) * 4;
+            data[p]     = (rgb[0] * 255 + 0.5) | 0;
+            data[p + 1] = (rgb[1] * 255 + 0.5) | 0;
+            data[p + 2] = (rgb[2] * 255 + 0.5) | 0;
+            data[p + 3] = 255;
+          }
+        }
+        cx.putImageData(id, 0, y);
+      }
+
+      function label(text, y) {
+        cx.fillStyle = '#1f2026';
+        cx.font = '13px -apple-system, sans-serif';
+        cx.fillText(text, 8, y);
+      }
+
+      function render() {
+        cx.fillStyle = '#fff';
+        cx.fillRect(0, 0, c.width, c.height);
+        const a = ctx.PS.color.hexToRgb(aHex);
+        const b = ctx.PS.color.hexToRgb(bHex);
+        fillBand(20, 50, function (t) { return ctx.PS.color.mixSrgb(a, b, t); });
+        label('naive sRGB mix', 16);
+        fillBand(110, 50, function (t) { return ctx.PS.color.mixLinear(a, b, t); });
+        label('linear-light average (right for light, wrong for paint)', 106);
+        fillBand(200, 50, function (t) { return mixCmyMultiply(a, b, t); });
+        label('CMY-multiply (closer to paint)', 196);
+      }
+
+      render();
+    </script>
+
+    <h2>Look at the yellow → blue ramp</h2>
+    <ul>
+      <li>The naive sRGB midpoint is dark gray.</li>
+      <li>The linear-light midpoint is a brighter neutral gray. Still not green.</li>
+      <li>The CMY-multiply midpoint is a muddy green-ish grey. Better, but a real watercolourist mixing yellow + blue gets a clean, vivid green.</li>
+    </ul>
+
+    <p>
+      CMY-multiply assumes pigments behave like ideal absorbers — each one
+      knocks out specific wavelengths cleanly. Real pigments are messy.
+      They scatter as well as absorb, and the absorption isn't a clean
+      step function — it's a continuous spectrum. The CMY model collapses
+      that spectrum to three numbers, which is too lossy to predict the
+      green correctly.
+    </p>
+
+    <div class="callout">
+      <span class="label">three primaries aren't enough</span>
+      The blue + yellow problem is fundamental to any three-channel
+      subtractive model — including this CMY one and the per-RGB
+      Kubelka-Munk we build in chapter 04. The fix is <em>spectral</em>
+      colour: track many more wavelengths. We do exactly that in the
+      advanced track. For now the approximation is close enough to teach
+      the rest of the simulation.
+    </div>
+
+    <h2>What's next</h2>
+    <p>
+      Chapter 04 introduces Kubelka-Munk: a real reflectance model that
+      describes how thick layers of pigment behave. It still operates per
+      RGB channel here and so still struggles with yellow + blue, but it
+      models opacity, layer thickness, and substrate colour properly.
+    </p>
+  </main>
+</div>
+
+<script>
+  PS.sidebar.inject('03');
+  PS.sidebar.installChapterNav('03');
+  PS.sourceView.mount({
+    scriptId: 'demo-03',
+    panelEl: document.getElementById('src'),
+    ctx: {
+      canvas: document.getElementById('c'),
+      controlsEl: document.getElementById('ctrls'),
+      PS: window.PS
+    }
+  });
+</script>
+</body>
+</html>

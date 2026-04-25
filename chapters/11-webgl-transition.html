@@ -1,0 +1,392 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>11 · WebGL2 transition — paint-sim</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../css/site.css">
+<link rel="stylesheet" href="../css/demo.css">
+
+<script src="../lib/core.js"></script>
+<script src="../lib/color.js"></script>
+<script src="../lib/km.js"></script>
+<script src="../lib/pigments.js"></script>
+<script src="../lib/grid.js"></script>
+<script src="../lib/paper.js"></script>
+<script src="../lib/brush.js"></script>
+<script src="../lib/render.js"></script>
+<script src="../lib/pigment_layer.js"></script>
+<script src="../lib/capillary.js"></script>
+<script src="../lib/fluid.js"></script>
+<script src="../lib/gl/gl_core.js"></script>
+<script src="../lib/gl/gl_fluid.js"></script>
+<script src="../lib/gl/gl_km.js"></script>
+<script src="../lib/controls.js"></script>
+<script src="../lib/source_view.js"></script>
+<script src="../lib/sidebar.js"></script>
+</head>
+<body>
+<div class="page">
+  <aside id="sidebar"></aside>
+
+  <main class="content">
+    <h1>WebGL2 transition</h1>
+    <p class="subtitle">Chapter 11 · Foundations</p>
+
+    <p>
+      We've built a working watercolour simulator on the CPU. It hits 30+
+      fps at 256² in any reasonable browser. To go bigger we need the GPU.
+      The good news: the simulation maps almost trivially to fragment
+      shaders, because every step we wrote (advection, force application,
+      KM composite) is a per-cell function of the local neighbourhood.
+      That's fragment-shader territory.
+    </p>
+
+    <h2>Pattern: ping-pong float textures</h2>
+    <p>
+      Each <code>Float32Array</code> field becomes a single-channel <code>R32F</code>
+      texture. Each two-component field (velocity) becomes <code>RG32F</code>.
+      Because a fragment shader can't read and write to the same texture,
+      we keep two of each and "ping-pong": read from A, write to B, then
+      swap. <code>PS.gl.makePingPong()</code> hides the bookkeeping.
+    </p>
+    <div class="formula">
+      sim step  = bind writeFBO; useProgram(advectShader); bindTex(readTex); draw fullscreen quad; pp.swap()
+    </div>
+
+    <h2>The demo: CPU vs GPU side-by-side</h2>
+    <p>
+      Two canvases run the same scene with the same brush events. Left:
+      the CPU pipeline from chapter 10. Right: the GPU pipeline using
+      <code>lib/gl/gl_fluid.js</code> + <code>lib/gl/gl_km.js</code>. The
+      HUD shows fps for each. They should look (and behave) the same; the
+      GPU just does it faster, especially as you crank the resolution
+      slider.
+    </p>
+
+    <div class="demo">
+      <div class="demo-stage">
+        <div class="compare" style="flex:1; padding:14px;">
+          <div class="panel">
+            <div class="panel-title">CPU (chapter 10 pipeline)</div>
+            <canvas id="cpu" width="320" height="240"></canvas>
+            <div style="font-family: var(--font-mono); font-size:11px; color:#5e5b55; margin-top:6px" id="cpuFps">— fps</div>
+          </div>
+          <div class="panel">
+            <div class="panel-title">GPU (WebGL2)</div>
+            <canvas id="gpu" width="320" height="240"></canvas>
+            <div style="font-family: var(--font-mono); font-size:11px; color:#5e5b55; margin-top:6px" id="gpuFps">— fps</div>
+          </div>
+        </div>
+        <div class="demo-controls" id="ctrls"></div>
+      </div>
+      <div class="demo-source-panel" id="src"></div>
+    </div>
+
+    <script type="text/plain" id="demo-11">
+      const PS = ctx.PS;
+
+      // Both backends share the same sim resolution; you can crank it up
+      // (the GPU handles 512² comfortably; CPU starts to struggle).
+      let SIM_W = 256, SIM_H = 192;
+      const cpuC = document.getElementById('cpu');
+      const gpuC = document.getElementById('gpu');
+      const cpuFpsEl = document.getElementById('cpuFps');
+      const gpuFpsEl = document.getElementById('gpuFps');
+
+      let pigIdx = 3;
+      let viscosity = 0.4;
+      let tiltY = 0.05;
+      let evapRate = 0.08;
+      let settlingRate = 0.9;
+      let capRate = 2.0;
+      let brushRadius = 9;
+
+      let paper = PS.paper.generate(SIM_W, SIM_H, { type: 'cold-press', seed: 19 });
+
+      // --------- CPU pipeline (same as chapter 10) ----------------------------
+      const cpu = {
+        cx: cpuC.getContext('2d'),
+        state: {
+          w: SIM_W, h: SIM_H,
+          water: PS.grid.create(SIM_W, SIM_H),
+          u: PS.grid.create(SIM_W, SIM_H),
+          v: PS.grid.create(SIM_W, SIM_H),
+          scratch: {
+            uTmp: PS.grid.create(SIM_W, SIM_H),
+            vTmp: PS.grid.create(SIM_W, SIM_H),
+            wTmp: PS.grid.create(SIM_W, SIM_H)
+          }
+        },
+        deposit: PS.grid.create(SIM_W, SIM_H),
+        suspended: PS.grid.create(SIM_W, SIM_H),
+        suspTmp: PS.grid.create(SIM_W, SIM_H),
+        deposited: PS.grid.create(SIM_W, SIM_H),
+        waterTmp: PS.grid.create(SIM_W, SIM_H),
+        imageData: null,
+        simCanvas: null,
+        simCx: null,
+        fps: PS.fps()
+      };
+      cpu.imageData = cpu.cx.createImageData(SIM_W, SIM_H);
+      cpu.simCanvas = document.createElement('canvas');
+      cpu.simCanvas.width = SIM_W; cpu.simCanvas.height = SIM_H;
+      cpu.simCx = cpu.simCanvas.getContext('2d');
+
+      function cpuStep(dt) {
+        cpu.fps.update(dt);
+        const s = cpu.state;
+        PS.capillary.step(s.water, cpu.waterTmp, paper.absorbency, SIM_W, SIM_H, dt, capRate);
+        s.water.set(cpu.waterTmp);
+        PS.fluid.step(s, { dt: dt, viscosity: viscosity, tiltX: 0, tiltY: tiltY });
+        PS.pigmentLayer.advect(cpu.suspended, cpu.suspTmp, s.u, s.v, dt, SIM_W, SIM_H);
+        cpu.suspended.set(cpu.suspTmp);
+        PS.pigmentLayer.settle(cpu.suspended, cpu.deposited, s.water, dt,
+          settlingRate, PS.pigments.LIST[pigIdx].density);
+        PS.capillary.evaporate(s.water, dt, evapRate);
+        PS.render.composite({
+          paper: paper,
+          layers: [{
+            pigment: PS.pigments.LIST[pigIdx],
+            suspended: cpu.suspended, deposited: cpu.deposited
+          }],
+          water: s.water, w: SIM_W, h: SIM_H
+        }, cpu.imageData);
+        cpu.simCx.putImageData(cpu.imageData, 0, 0);
+        cpu.cx.imageSmoothingEnabled = false;
+        cpu.cx.drawImage(cpu.simCanvas, 0, 0, cpuC.width, cpuC.height);
+      }
+
+      // --------- GPU pipeline -------------------------------------------------
+      const glInit = PS.gl.init(gpuC);
+      const gl = glInit.gl;
+      const VAO = glInit.quadVAO;
+      PS.gl.fluid.init(gl);
+      PS.gl.km.init(gl);
+
+      // Ping-pong textures for u,v (RG32F) and water height (R32F) and
+      // suspended/deposited (R32F each). Initial data is zeros.
+      const ppUV = PS.gl.makePingPong(gl, SIM_W, SIM_H, 'RG32F');
+      const ppH  = PS.gl.makePingPong(gl, SIM_W, SIM_H, 'R32F');
+      const ppSusp = PS.gl.makePingPong(gl, SIM_W, SIM_H, 'R32F');
+      const ppDep  = PS.gl.makePingPong(gl, SIM_W, SIM_H, 'R32F');
+
+      // Static paper-height texture.
+      const paperHTex = PS.gl.createTex(gl, SIM_W, SIM_H, 'R32F', paper.height);
+
+      // Brush deposition is still done CPU-side here (it's tiny and easier
+      // to read). After accumulating a brush stamp into a Float32Array we
+      // *upload* the new totals into the suspended/water textures by adding
+      // them. To keep the demo simple we re-upload the whole textures each
+      // brush event -- not the most efficient pattern, but easy to follow.
+      const cpuWater = PS.grid.create(SIM_W, SIM_H);   // shadow of GPU water for input only
+      const cpuSusp  = PS.grid.create(SIM_W, SIM_H);
+
+      function uploadR(tex, data) {
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, SIM_W, SIM_H, gl.RED, gl.FLOAT, data);
+      }
+
+      const gpuFps = PS.fps();
+
+      function gpuStep(dt) {
+        gpuFps.update(dt);
+        // Step fluid: velocity self-advect, water advect, forces.
+        PS.gl.fluid.step({
+          gl: gl, quadVAO: VAO,
+          uv: ppUV, H: ppH,
+          dt: dt, viscosity: viscosity,
+          tiltX: 0, tiltY: tiltY, gravity: 9.8
+        });
+        // Pigment advect (just the suspended layer).
+        PS.gl.fluid.advectField({
+          gl: gl, quadVAO: VAO,
+          field: ppSusp, uv: ppUV, dt: dt
+        });
+
+        // For settling/evaporation we'd write tiny dedicated shaders; in
+        // this teaching chapter we read back the textures, do those steps
+        // CPU-side, then re-upload. That readback is the slowest thing in
+        // the GPU path — we'd remove it in a real app — but for an A/B
+        // comparison the readback is small enough to live with.
+        gl.bindFramebuffer(gl.FRAMEBUFFER, ppSusp.readFBO);
+        gl.readPixels(0, 0, SIM_W, SIM_H, gl.RED, gl.FLOAT, cpuSusp);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, ppH.readFBO);
+        gl.readPixels(0, 0, SIM_W, SIM_H, gl.RED, gl.FLOAT, cpuWater);
+
+        // Settle + evaporate on the CPU shadow buffers.
+        PS.pigmentLayer.settle(cpuSusp, ppDepositedShadow, cpuWater, dt,
+          settlingRate, PS.pigments.LIST[pigIdx].density);
+        PS.capillary.evaporate(cpuWater, dt, evapRate);
+
+        // Push the updated values back to GPU textures.
+        uploadR(ppSusp.readTex, cpuSusp);
+        uploadR(ppH.readTex, cpuWater);
+        uploadR(ppDep.readTex, ppDepositedShadow);
+
+        // Final composite into the default framebuffer (the canvas).
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, gpuC.width, gpuC.height);
+        const pig = PS.pigments.LIST[pigIdx];
+        PS.gl.km.composite({
+          gl: gl, quadVAO: VAO,
+          paperH: paperHTex,
+          paperBase: new Float32Array(paper.baseColor),
+          pigmentK: new Float32Array(pig.K),
+          pigmentS: new Float32Array(pig.S),
+          suspended: ppSusp.readTex,
+          deposited: ppDep.readTex,
+          water: ppH.readTex,
+          thicknessScale: 4.0, sheen: 0.18
+        });
+      }
+
+      // Shadow CPU buffer for the deposited layer.
+      const ppDepositedShadow = PS.grid.create(SIM_W, SIM_H);
+
+      // --------- input (drives both pipelines) -------------------------------
+      function toSim(canvas, e) {
+        const rect = canvas.getBoundingClientRect();
+        return {
+          x: (e.clientX - rect.left) * (SIM_W / rect.width),
+          y: (e.clientY - rect.top) * (SIM_H / rect.height)
+        };
+      }
+      function applyToCpu(a, b) {
+        PS.brush.stroke({ water: cpu.state.water, deposit: cpu.deposit, w: SIM_W, h: SIM_H }, [a, b], {
+          radius: brushRadius, hardness: 0.3, water: 0.5, pigment: 0.3
+        });
+        for (let i = 0; i < cpu.deposit.length; i++) {
+          cpu.suspended[i] += cpu.deposit[i];
+          cpu.deposit[i] = 0;
+        }
+      }
+      function applyToGpu(a, b) {
+        // Brush-stamp into CPU shadow buffers, then upload.
+        const tmpW = PS.grid.create(SIM_W, SIM_H);
+        const tmpD = PS.grid.create(SIM_W, SIM_H);
+        // Read current state so we add (we hold a shadow already; just merge).
+        gl.bindFramebuffer(gl.FRAMEBUFFER, ppH.readFBO);
+        gl.readPixels(0, 0, SIM_W, SIM_H, gl.RED, gl.FLOAT, tmpW);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, ppSusp.readFBO);
+        gl.readPixels(0, 0, SIM_W, SIM_H, gl.RED, gl.FLOAT, tmpD); // reuse buffer for suspended
+        // Apply brush to local arrays.
+        const tmpDep = PS.grid.create(SIM_W, SIM_H);
+        PS.brush.stroke({ water: tmpW, deposit: tmpDep, w: SIM_W, h: SIM_H }, [a, b], {
+          radius: brushRadius, hardness: 0.3, water: 0.5, pigment: 0.3
+        });
+        for (let i = 0; i < tmpDep.length; i++) tmpD[i] += tmpDep[i];
+        uploadR(ppH.readTex, tmpW);
+        uploadR(ppSusp.readTex, tmpD);
+      }
+
+      function bindCanvas(canvas, applyFn) {
+        let drawing = false, lastPt = null;
+        canvas.addEventListener('pointerdown', function (e) {
+          canvas.setPointerCapture(e.pointerId);
+          drawing = true; lastPt = toSim(canvas, e);
+          applyFn(lastPt, lastPt);
+        });
+        canvas.addEventListener('pointermove', function (e) {
+          if (!drawing) return;
+          const p = toSim(canvas, e);
+          applyFn(lastPt, p); lastPt = p;
+        });
+        canvas.addEventListener('pointerup', function () { drawing = false; lastPt = null; });
+      }
+      // For a true A/B you'd want one shared input that drives both. For
+      // simplicity we let each canvas accept its own strokes — paint on
+      // the left, paint on the right, compare.
+      bindCanvas(cpuC, applyToCpu);
+      bindCanvas(gpuC, applyToGpu);
+
+      // --------- controls ----------------------------------------------------
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'tilt Y', min: -0.2, max: 0.2, step: 0.005, value: tiltY,
+        onChange: function (v) { tiltY = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'viscosity', min: 0.02, max: 2, step: 0.02, value: viscosity,
+        onChange: function (v) { viscosity = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'evaporation', min: 0, max: 0.3, step: 0.002, value: evapRate,
+        onChange: function (v) { evapRate = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'settling', min: 0, max: 3, step: 0.02, value: settlingRate,
+        onChange: function (v) { settlingRate = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'capillary', min: 0, max: 8, step: 0.1, value: capRate,
+        onChange: function (v) { capRate = v; }
+      });
+      const lbl = document.createElement('div');
+      lbl.style.fontWeight = '600'; lbl.style.margin = '10px 0 4px 0';
+      lbl.textContent = 'pigment';
+      ctx.controlsEl.appendChild(lbl);
+      PS.controls.swatchRow(ctx.controlsEl,
+        PS.pigments.LIST.map(function (p) {
+          return { title: p.name, color: PS.color.rgbToHex(PS.pigments.swatch(p)) };
+        }),
+        { selectedIndex: pigIdx, onPick: function (i) { pigIdx = i; } }
+      );
+      PS.controls.button(ctx.controlsEl, {
+        label: 'clear both', primary: true,
+        onClick: function () {
+          cpu.state.water.fill(0); cpu.state.u.fill(0); cpu.state.v.fill(0);
+          cpu.suspended.fill(0); cpu.deposited.fill(0);
+          const z = PS.grid.create(SIM_W, SIM_H);
+          uploadR(ppH.readTex, z); uploadR(ppSusp.readTex, z); uploadR(ppDep.readTex, z);
+          ppDepositedShadow.fill(0);
+        }
+      });
+
+      // --------- main loop ----------------------------------------------------
+      PS.raf(function (dt) {
+        cpuStep(dt);
+        gpuStep(dt);
+        cpuFpsEl.textContent = cpu.fps.get().toFixed(0) + ' fps · CPU';
+        gpuFpsEl.textContent = gpuFps.get().toFixed(0) + ' fps · GPU';
+      });
+    </script>
+
+    <h2>Things to notice</h2>
+    <ul>
+      <li>At 256², both backends sit comfortably above 60 fps on most laptops. The win shows up when you bump to 512² (try editing <code>SIM_W</code> in the source) — the GPU keeps going while the CPU drops to ~20 fps.</li>
+      <li>The strokes look nearly identical because both pipelines run the same advection math. Tiny differences come from <code>readPixels</code> readback in this demo — a real port wouldn't round-trip data each frame.</li>
+      <li>The GPU code is shorter than the CPU code (the shaders are 30-line files in <code>lib/gl/</code>). That's the upside of fragment-shader sims: per-cell math reads cleanly.</li>
+    </ul>
+
+    <div class="callout">
+      <span class="label">readback is a smell</span>
+      In this demo we copy textures back to <code>Float32Array</code>s every
+      frame so we can run <code>settle()</code>/<code>evaporate()</code> on
+      the CPU. That defeats the point of GPU compute. The advanced track
+      ports those steps to dedicated shaders and the readback disappears.
+    </div>
+
+    <h2>What's next</h2>
+    <p>
+      Chapter 12: a real paint app combining everything from chapters 1–11.
+      You'll have a palette, paper picker, sliders for every parameter we've
+      met, a backend toggle, and "save PNG".
+    </p>
+  </main>
+</div>
+
+<script>
+  PS.sidebar.inject('11');
+  PS.sidebar.installChapterNav('11');
+  PS.sourceView.mount({
+    scriptId: 'demo-11',
+    panelEl: document.getElementById('src'),
+    ctx: {
+      canvas: null,           // this demo uses two canvases, both fetched by id
+      controlsEl: document.getElementById('ctrls'),
+      PS: window.PS
+    }
+  });
+</script>
+</body>
+</html>

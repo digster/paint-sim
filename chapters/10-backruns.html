@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>10 · Backruns — paint-sim</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../css/site.css">
+<link rel="stylesheet" href="../css/demo.css">
+
+<script src="../lib/core.js"></script>
+<script src="../lib/color.js"></script>
+<script src="../lib/km.js"></script>
+<script src="../lib/pigments.js"></script>
+<script src="../lib/grid.js"></script>
+<script src="../lib/paper.js"></script>
+<script src="../lib/brush.js"></script>
+<script src="../lib/render.js"></script>
+<script src="../lib/pigment_layer.js"></script>
+<script src="../lib/capillary.js"></script>
+<script src="../lib/fluid.js"></script>
+<script src="../lib/controls.js"></script>
+<script src="../lib/source_view.js"></script>
+<script src="../lib/sidebar.js"></script>
+</head>
+<body>
+<div class="page">
+  <aside id="sidebar"></aside>
+
+  <main class="content">
+    <h1>Backruns (cauliflowers)</h1>
+    <p class="subtitle">Chapter 10 · Foundations</p>
+
+    <p>
+      Backruns are the watercolour artifact with the best name: cauliflowers.
+      You lay down a wash, you wait a bit (but not long enough), and then you
+      drop a little water on top. The fresh water, carrying less pigment,
+      pushes the remaining pigment outwards in a weirdly-lobed shape. When it
+      dries, the lobes are permanent.
+    </p>
+
+    <p>
+      There is no new code in this chapter. The phenomenon is emergent from
+      what we already have. Specifically:
+    </p>
+    <ol>
+      <li>Fresh water lands on a drying patch with pigment still suspended.</li>
+      <li>Capillary diffusion spreads the fresh water outward.</li>
+      <li>That outward flow carries pigment <em>away from the drop</em> toward the existing damp boundary.</li>
+      <li>The existing boundary dries first, concentrating the pushed pigment there — a dark bloom ring.</li>
+      <li>The shape of the ring depends on paper absorbency irregularities → lobes.</li>
+    </ol>
+
+    <p>
+      The demo is the chapter-09 pipeline with one addition: a <strong>water-only brush</strong>, so you can drop pure water onto a drying stroke.
+    </p>
+
+    <div class="demo">
+      <div class="demo-stage">
+        <canvas id="c" width="512" height="384"></canvas>
+        <div class="demo-controls" id="ctrls"></div>
+      </div>
+      <div class="demo-source-panel" id="src"></div>
+    </div>
+
+    <script type="text/plain" id="demo-10">
+      const W = 256, H = 192;
+      const c = ctx.canvas;
+      const cx = c.getContext('2d');
+      const PS = ctx.PS;
+
+      let pigIdx = 4;            // Burnt Sienna -- classic backrun test pigment
+      let brushMode = 'paint';   // 'paint' or 'water'
+      let brushRadius = 11;
+      let evapRate = 0.08;
+      let settlingRate = 0.7;
+      let edgeStrength = 4.5;
+      let capRate = 3.0;
+      let viscosity = 0.5;
+
+      let paper = PS.paper.generate(W, H, { type: 'cold-press', seed: 31 });
+      const state = {
+        w: W, h: H,
+        water: PS.grid.create(W, H),
+        u: PS.grid.create(W, H),
+        v: PS.grid.create(W, H),
+        scratch: {
+          uTmp: PS.grid.create(W, H),
+          vTmp: PS.grid.create(W, H),
+          wTmp: PS.grid.create(W, H)
+        }
+      };
+      const deposit   = PS.grid.create(W, H);
+      const suspended = PS.grid.create(W, H);
+      const suspTmp   = PS.grid.create(W, H);
+      const deposited = PS.grid.create(W, H);
+      const waterTmp  = PS.grid.create(W, H);
+
+      const imageData = cx.createImageData(W, H);
+      const simCanvas = document.createElement('canvas');
+      simCanvas.width = W; simCanvas.height = H;
+      const simCx = simCanvas.getContext('2d');
+
+      // ----- controls --------------------------------------------------------
+      PS.controls.select(ctx.controlsEl, {
+        label: 'brush mode',
+        options: [
+          { label: 'paint (pigment + water)', value: 'paint' },
+          { label: 'water only (make a backrun)', value: 'water' }
+        ],
+        value: 'paint',
+        onChange: function (v) { brushMode = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'brush radius', min: 3, max: 28, step: 1, value: brushRadius,
+        format: function (v) { return v.toFixed(0); },
+        onChange: function (v) { brushRadius = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'evaporation rate', min: 0, max: 0.3, step: 0.002, value: evapRate,
+        onChange: function (v) { evapRate = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'edge migration', min: 0, max: 20, step: 0.2, value: edgeStrength,
+        onChange: function (v) { edgeStrength = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'capillary rate', min: 0, max: 8, step: 0.1, value: capRate,
+        onChange: function (v) { capRate = v; }
+      });
+      const lbl = document.createElement('div');
+      lbl.style.fontWeight = '600'; lbl.style.margin = '10px 0 4px 0';
+      lbl.textContent = 'pigment';
+      ctx.controlsEl.appendChild(lbl);
+      PS.controls.swatchRow(ctx.controlsEl,
+        PS.pigments.LIST.map(function (p) {
+          return { title: p.name, color: PS.color.rgbToHex(PS.pigments.swatch(p)) };
+        }),
+        { selectedIndex: pigIdx, onPick: function (i) { pigIdx = i; } }
+      );
+      PS.controls.button(ctx.controlsEl, {
+        label: 'clear', primary: true,
+        onClick: function () {
+          state.water.fill(0); state.u.fill(0); state.v.fill(0);
+          suspended.fill(0); deposited.fill(0);
+        }
+      });
+
+      // ----- input -----------------------------------------------------------
+      function toSim(e) {
+        const rect = c.getBoundingClientRect();
+        return {
+          x: (e.clientX - rect.left) * (W / rect.width),
+          y: (e.clientY - rect.top) * (H / rect.height)
+        };
+      }
+      let drawing = false, lastPt = null;
+      function stamp(a, b) {
+        const isPaint = brushMode === 'paint';
+        PS.brush.stroke({ water: state.water, deposit: deposit, w: W, h: H }, [a, b], {
+          radius: brushRadius, hardness: 0.3,
+          water: isPaint ? 0.45 : 0.6,     // water brush is wetter, no pigment
+          pigment: isPaint ? 0.3 : 0
+        });
+        if (isPaint) {
+          for (let i = 0; i < deposit.length; i++) {
+            suspended[i] += deposit[i];
+            deposit[i] = 0;
+          }
+        } else {
+          deposit.fill(0);
+        }
+      }
+      c.addEventListener('pointerdown', function (e) {
+        c.setPointerCapture(e.pointerId);
+        drawing = true; lastPt = toSim(e); stamp(lastPt, lastPt);
+      });
+      c.addEventListener('pointermove', function (e) {
+        if (!drawing) return;
+        const p = toSim(e); stamp(lastPt, p); lastPt = p;
+      });
+      c.addEventListener('pointerup', function () { drawing = false; lastPt = null; });
+
+      // ----- loop ------------------------------------------------------------
+      PS.raf(function (dt) {
+        PS.capillary.step(state.water, waterTmp, paper.absorbency, W, H, dt, capRate);
+        state.water.set(waterTmp);
+        PS.fluid.step(state, { dt: dt, viscosity: viscosity });
+        PS.pigmentLayer.advect(suspended, suspTmp, state.u, state.v, dt, W, H);
+        suspended.set(suspTmp);
+        PS.pigmentLayer.edgeMigrate(suspended, suspTmp, state.water, dt, edgeStrength, W, H);
+        suspended.set(suspTmp);
+        PS.pigmentLayer.settle(suspended, deposited, state.water, dt,
+          settlingRate, PS.pigments.LIST[pigIdx].density);
+        PS.capillary.evaporate(state.water, dt, evapRate);
+
+        PS.render.composite({
+          paper: paper,
+          layers: [{
+            pigment: PS.pigments.LIST[pigIdx],
+            suspended: suspended, deposited: deposited
+          }],
+          water: state.water, w: W, h: H
+        }, imageData);
+        simCx.putImageData(imageData, 0, 0);
+        cx.imageSmoothingEnabled = false;
+        cx.clearRect(0, 0, c.width, c.height);
+        cx.drawImage(simCanvas, 0, 0, c.width, c.height);
+      });
+    </script>
+
+    <h2>How to see it</h2>
+    <ol>
+      <li>Pick Burnt Sienna (the default) and stay in "paint" mode.</li>
+      <li>Paint a loose blob — a few seconds of continuous drag is enough.</li>
+      <li>Wait 4–6 seconds. You'll see the edge starting to harden (the halo builds up).</li>
+      <li>Switch to "water only" mode and drop one small stamp near the middle of the blob.</li>
+      <li>Watch the bloom. The wet water front pushes pigment outwards, piling it up against the partially-dried edge.</li>
+    </ol>
+
+    <div class="callout">
+      <span class="label">timing is everything</span>
+      Drop water too early and it just dilutes the stroke. Too late, and
+      the paper surface water is mostly gone already — nothing to push.
+      In the middle is the cauliflower window, usually 3–8 seconds for
+      the default parameters.
+    </div>
+
+    <h2>What's next</h2>
+    <p>
+      Chapter 11: we take the same simulation and port the heavy steps
+      into WebGL2 fragment shaders. The CPU path stays alive as the
+      readable reference and as a correctness check for the shader port.
+    </p>
+  </main>
+</div>
+
+<script>
+  PS.sidebar.inject('10');
+  PS.sidebar.installChapterNav('10');
+  PS.sourceView.mount({
+    scriptId: 'demo-10',
+    panelEl: document.getElementById('src'),
+    ctx: {
+      canvas: document.getElementById('c'),
+      controlsEl: document.getElementById('ctrls'),
+      PS: window.PS
+    }
+  });
+</script>
+</body>
+</html>

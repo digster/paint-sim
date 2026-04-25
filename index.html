@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>paint-sim · learn-by-building digital watercolour</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="css/site.css">
+
+<script src="lib/core.js"></script>
+<script src="lib/sidebar.js"></script>
+</head>
+<body>
+<div class="page">
+  <aside id="sidebar"></aside>
+
+  <main class="content">
+    <h1>paint-sim</h1>
+    <p class="subtitle">A learn-by-building course in digital watercolour simulation</p>
+
+    <p>
+      Twenty-four short chapters across two tracks. By the end you'll have
+      written — and understood line-by-line — a watercolour simulator that
+      mixes pigments with Kubelka-Munk, spreads water through paper fibres,
+      drips under gravity, halos as it dries, and finally uses spectral
+      colour and incompressible fluids to produce results that look like
+      real paint.
+    </p>
+    <p>
+      Everything runs by <strong>double-clicking an HTML file</strong>.
+      No server, no <code>npm install</code>, no build step. Open
+      <a href="chapters/01-intro.html">chapter 01</a> when you're ready to
+      start.
+    </p>
+
+    <div class="track">
+      <h2>Foundations</h2>
+      <div class="desc">Pure JavaScript + Canvas 2D, with a small WebGL2 port near the end. Read every line.</div>
+      <ol>
+        <li><a href="chapters/01-intro.html">Intro &amp; canvas setup</a> &mdash; brush stroke on a plain canvas, RAF loop.</li>
+        <li><a href="chapters/02-color-additive.html">RGB additive mixing</a> &mdash; why screens add light the way they do, and why averaging sRGB is wrong.</li>
+        <li><a href="chapters/03-color-subtractive.html">Subtractive (CMY) mixing</a> &mdash; CMY-multiply gets closer to paint, but isn't enough.</li>
+        <li><a href="chapters/04-kubelka-munk.html">Kubelka-Munk</a> &mdash; reflectance-based pigment mixing per RGB channel.</li>
+        <li><a href="chapters/05-paper-and-brush.html">Paper &amp; brush</a> &mdash; procedural paper, brush stamp into Float32 fields.</li>
+        <li><a href="chapters/06-wet-on-dry.html">Wet-on-dry</a> &mdash; suspended vs. deposited pigment, settling rates.</li>
+        <li><a href="chapters/07-capillary-wet-on-wet.html">Capillary wet-on-wet</a> &mdash; water diffusing through paper.</li>
+        <li><a href="chapters/08-fluid-flow.html">Fluid flow</a> &mdash; Curtis-style shallow-water solver with tilt.</li>
+        <li><a href="chapters/09-edge-darkening-granulation.html">Edges &amp; granulation</a> &mdash; the famous halo, and pigment in paper valleys.</li>
+        <li><a href="chapters/10-backruns.html">Backruns</a> &mdash; cauliflower blooms from a drop of fresh water.</li>
+        <li><a href="chapters/11-webgl-transition.html">WebGL2 transition</a> &mdash; the same sim ported to fragment shaders.</li>
+        <li><a href="chapters/12-paint-app.html">Paint app</a> &mdash; everything wired into a working app you can save from.</li>
+      </ol>
+    </div>
+
+    <div class="track">
+      <h2>Advanced &mdash; realistic simulation</h2>
+      <div class="desc">WebGPU compute as primary backend, WebGL2 fragment shaders as fallback. Spectral colour, Stam fluids, edge physics.</div>
+      <ol>
+        <li><a href="advanced/index.html">Overview &amp; backend detection</a> &mdash; WebGPU/WebGL2 capability banner.</li>
+        <li><a href="advanced/01-gpu-primer.html">GPU primer</a> &mdash; compute workgroups, ping-pong textures, the profiler.</li>
+        <li><a href="advanced/02-spectral-color.html">Spectral colour</a> &mdash; sRGB ↔ 31 bands ↔ CIE 1931 ↔ sRGB round-trips.</li>
+        <li><a href="advanced/03-spectral-km.html">Spectral K-M</a> &mdash; the chapter-04 fix; finally makes blue + yellow into green.</li>
+        <li><a href="advanced/04-stam-fluids.html">Stable Fluids</a> &mdash; Jacobi pressure projection; divergence-free velocity.</li>
+        <li><a href="advanced/05-shallow-water-gpu.html">Shallow water (GPU)</a> &mdash; Curtis on the GPU at 1024².</li>
+        <li><a href="advanced/06-sph-water.html">SPH water</a> &mdash; particle-based free-surface flow.</li>
+        <li><a href="advanced/07-lattice-boltzmann.html">Lattice-Boltzmann</a> &mdash; D2Q9 streaming for capillary diffusion.</li>
+        <li><a href="advanced/08-paper-coupled-transport.html">Paper-coupled transport</a> &mdash; anisotropic, fibre-aligned diffusion.</li>
+        <li><a href="advanced/09-multi-layer-pigment.html">Multi-layer pigment</a> &mdash; glaze stacks, lifting, granulation as 3D height.</li>
+        <li><a href="advanced/10-edge-physics.html">Edge physics</a> &mdash; Marangoni flow, the coffee-ring effect.</li>
+        <li><a href="advanced/11-rendering-pipeline.html">Rendering pipeline</a> &mdash; spectral → XYZ → tonemap → display.</li>
+        <li><a href="advanced/12-realistic-paint-app.html">Realistic paint app</a> &mdash; Stam fluids + spectral K-M, end-to-end.</li>
+      </ol>
+    </div>
+
+    <h2>How to use this</h2>
+    <ul>
+      <li>If you've never touched watercolour simulation: read the foundations in order. Each chapter assumes the previous ones.</li>
+      <li>If you already know the pieces: jump straight to <a href="advanced/03-spectral-km.html">advanced 03 (spectral K-M)</a> for the "blue + yellow finally makes green" demo, and <a href="advanced/04-stam-fluids.html">advanced 04 (Stable Fluids)</a> for divergence-free velocity.</li>
+      <li>Every chapter has a source-view panel under its demo &mdash; the displayed code is the running code. You cannot diverge.</li>
+    </ul>
+
+    <h2>References</h2>
+    <ul>
+      <li><strong>Curtis et al.</strong>, 1997. <em>Computer-Generated Watercolor.</em> SIGGRAPH '97.</li>
+      <li><strong>Kubelka &amp; Munk</strong>, 1931. <em>Ein Beitrag zur Optik der Farbanstriche.</em></li>
+      <li><strong>Stam</strong>, 1999. <em>Stable Fluids.</em> SIGGRAPH '99.</li>
+      <li><strong>Jakob &amp; Hanika</strong>, 2019. <em>A Low-Dimensional Function Space for Efficient Spectral Upsampling.</em> Eurographics.</li>
+      <li><strong>Deegan et al.</strong>, 1997. <em>Capillary flow as the cause of ring stains from dried liquid drops.</em> Nature 389.</li>
+    </ul>
+
+    <p style="margin-top:48px; color:var(--ink-soft); font-size:14px;">
+      MIT licensed. See <a href="LICENSE">LICENSE</a>.
+    </p>
+  </main>
+</div>
+
+<script>
+  PS.sidebar.inject('index');
+</script>
+</body>
+</html>

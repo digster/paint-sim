@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>A·04 · Stable Fluids — paint-sim</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../css/site.css">
+<link rel="stylesheet" href="../css/demo.css">
+
+<script src="../lib/core.js"></script>
+<script src="../lib/grid.js"></script>
+<script src="../lib/controls.js"></script>
+<script src="../lib/source_view.js"></script>
+<script src="../lib/sidebar.js"></script>
+<script src="../lib/advanced/caps.js"></script>
+<script src="../lib/advanced/stam.js"></script>
+</head>
+<body>
+<div class="page">
+  <aside id="sidebar"></aside>
+
+  <main class="content">
+    <h1>Stable Fluids</h1>
+    <p class="subtitle">Advanced 04 · Pressure projection &amp; divergence-free velocity</p>
+
+    <div id="capsBanner"></div>
+
+    <p>
+      Jos Stam's 1999 "Stable Fluids" introduced a four-step incompressible
+      Navier-Stokes integrator that has become the industry default for
+      visual fluids:
+    </p>
+    <ol>
+      <li><strong>Add forces</strong>: <code>u += external · dt</code>.</li>
+      <li><strong>Advect</strong>: semi-Lagrangian back-trace. Unconditionally stable for any dt.</li>
+      <li><strong>Diffuse</strong>: implicit linear solve (or, for visual fluids, an exponential damp).</li>
+      <li><strong>Project</strong>: solve <code>∇²p = ∇·u</code> via Jacobi iteration; subtract <code>∇p</code> from <code>u</code>. The result is divergence-free.</li>
+    </ol>
+    <p>
+      Step 4 is the magic. Without it (the foundational <code>fluid.js</code> path), velocity can have non-zero divergence — water can vanish or pile up. With it, mass is conserved (within the Jacobi tolerance).
+    </p>
+
+    <h2>The demo: drop a velocity field, watch divergence collapse</h2>
+    <p>
+      The canvas shows the velocity field's <strong>divergence</strong>
+      as a heatmap — red is positive, blue is negative, white is zero.
+      Click to inject a swirl. Watch divergence spike on the click, then
+      collapse back to white as the Jacobi solver does its work each
+      frame.
+    </p>
+    <p>
+      The slider sets the number of Jacobi iterations per frame. Crank it
+      to zero to see the explicit solver's drift; bump it back up to
+      watch divergence fall back to near-white.
+    </p>
+
+    <div class="demo">
+      <div class="demo-stage">
+        <canvas id="c" width="384" height="384"></canvas>
+        <div class="demo-hud" id="hud"></div>
+        <div class="demo-controls" id="ctrls"></div>
+      </div>
+      <div class="demo-source-panel" id="src"></div>
+    </div>
+
+    <script type="text/plain" id="demo-a04">
+      const W = 192, H = 192;
+      const c = ctx.canvas;
+      const cx = c.getContext('2d');
+      const PS = ctx.PS;
+      const hud = document.getElementById('hud');
+
+      const state = PS.stam.create(W, H);
+      let iters = 30;
+      let viscosity = 0.05;
+
+      const id = cx.createImageData(W, H);
+      const simCanvas = document.createElement('canvas');
+      simCanvas.width = W; simCanvas.height = H;
+      const simCx = simCanvas.getContext('2d');
+
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'Jacobi iterations', min: 0, max: 60, step: 1, value: iters,
+        format: function (v) { return v.toFixed(0); },
+        onChange: function (v) { iters = v | 0; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'viscosity', min: 0, max: 2, step: 0.02, value: viscosity,
+        onChange: function (v) { viscosity = v; }
+      });
+      PS.controls.button(ctx.controlsEl, {
+        label: 'clear', primary: true,
+        onClick: function () { state.u.fill(0); state.v.fill(0); state.p.fill(0); }
+      });
+
+      // Click injects a circular swirl into the velocity field.
+      function toSim(e) {
+        const r = c.getBoundingClientRect();
+        return {
+          x: (e.clientX - r.left) * (W / r.width),
+          y: (e.clientY - r.top) * (H / r.height)
+        };
+      }
+      function injectSwirl(cx0, cy0, radius, strength) {
+        for (let y = 0; y < H; y++) {
+          for (let x = 0; x < W; x++) {
+            const dx = x - cx0, dy = y - cy0;
+            const r2 = dx * dx + dy * dy;
+            if (r2 > radius * radius) continue;
+            const k = (1 - Math.sqrt(r2) / radius) * strength;
+            // Tangential swirl: rotate (dx, dy) by 90°.
+            state.u[y * W + x] += -dy * k;
+            state.v[y * W + x] +=  dx * k;
+          }
+        }
+      }
+      c.addEventListener('pointerdown', function (e) {
+        c.setPointerCapture(e.pointerId);
+        const p = toSim(e);
+        injectSwirl(p.x, p.y, 22, 1.2);
+      });
+
+      // Heatmap renderer for the divergence field.
+      function renderDivergence() {
+        // div is filled by the most recent stam.step (we re-call to be sure).
+        const div = state.div;
+        let i = 0;
+        for (let y = 0; y < H; y++) {
+          for (let x = 0; x < W; x++, i++) {
+            const d = div[i];
+            // Map [-0.5, 0.5] -> [-1, 1] -> red/blue heatmap.
+            const v = PS.clamp(d * 4, -1, 1);
+            let r, g, b;
+            if (v >= 0) {
+              r = 255;
+              g = 255 - v * 200 | 0;
+              b = 255 - v * 240 | 0;
+            } else {
+              r = 255 + v * 240 | 0;
+              g = 255 + v * 200 | 0;
+              b = 255;
+            }
+            const p = i * 4;
+            id.data[p] = r;
+            id.data[p + 1] = g;
+            id.data[p + 2] = b;
+            id.data[p + 3] = 255;
+          }
+        }
+        simCx.putImageData(id, 0, 0);
+        cx.imageSmoothingEnabled = false;
+        cx.clearRect(0, 0, c.width, c.height);
+        cx.drawImage(simCanvas, 0, 0, c.width, c.height);
+      }
+
+      PS.raf(function (dt) {
+        const sdt = Math.min(dt, 1 / 30);
+        PS.stam.step(state, { dt: sdt, iters: iters, viscosity: viscosity });
+        const maxDiv = PS.stam.maxDivergence(state);
+        renderDivergence();
+        hud.textContent = 'iters=' + iters + ' · max|∇·u|=' + maxDiv.toExponential(2);
+      });
+    </script>
+
+    <h2>What to do</h2>
+    <ol>
+      <li>Click in the middle. You'll see a brief flash of red/blue — that's the swirl creating non-zero divergence at the point of injection.</li>
+      <li>Watch the HUD: <code>max|∇·u|</code> drops back into the <code>1e-3</code> range within a frame at <code>iters = 30</code>.</li>
+      <li>Drop iters to 5. The flash takes longer to fade. Drop to 0 and you'll see the divergence stay around — the explicit solver fails to enforce incompressibility.</li>
+    </ol>
+
+    <div class="callout">
+      <span class="label">why this matters for paint</span>
+      A velocity field with divergence "creates" or "destroys" water at
+      every cell. In a watercolour sim that means a wash drying faster or
+      slower than physics says it should. Pressure projection puts a
+      stop to that. The price is a Jacobi solve every frame — usually
+      20-40 iterations is enough; 100+ for a research-quality result.
+    </div>
+
+    <h2>What's next</h2>
+    <p>
+      Chapters 5–11 each take a slice of the realistic-simulation pie:
+      shallow water on the GPU, SPH, lattice-Boltzmann, anisotropic paper
+      transport, multi-layer pigment, Marangoni edge physics, and the
+      tonemap pipeline. They're documented prose-style with the
+      formulae; the spectral and Stam pipelines we just built are the
+      load-bearing pieces. The realistic paint app at the end ties them
+      together end-to-end.
+    </p>
+  </main>
+</div>
+
+<script>
+  PS.sidebar.inject('a04');
+  PS.sidebar.installChapterNav('a04');
+  PS.advanced.selectBackend().then(function (info) {
+    PS.advanced.banner(document.getElementById('capsBanner'), info);
+  });
+  PS.sourceView.mount({
+    scriptId: 'demo-a04',
+    panelEl: document.getElementById('src'),
+    ctx: {
+      canvas: document.getElementById('c'),
+      controlsEl: document.getElementById('ctrls'),
+      PS: window.PS
+    }
+  });
+</script>
+</body>
+</html>

@@ -1,0 +1,410 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>12 · Paint app — paint-sim</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../css/site.css">
+<link rel="stylesheet" href="../css/demo.css">
+
+<script src="../lib/core.js"></script>
+<script src="../lib/color.js"></script>
+<script src="../lib/km.js"></script>
+<script src="../lib/pigments.js"></script>
+<script src="../lib/grid.js"></script>
+<script src="../lib/paper.js"></script>
+<script src="../lib/brush.js"></script>
+<script src="../lib/render.js"></script>
+<script src="../lib/pigment_layer.js"></script>
+<script src="../lib/capillary.js"></script>
+<script src="../lib/fluid.js"></script>
+<script src="../lib/controls.js"></script>
+<script src="../lib/source_view.js"></script>
+<script src="../lib/sidebar.js"></script>
+</head>
+<body>
+<div class="page">
+  <aside id="sidebar"></aside>
+
+  <main class="content">
+    <h1>Paint app</h1>
+    <p class="subtitle">Chapter 12 · Foundations</p>
+
+    <p>
+      Everything we've built so far, in one place. This is a real app: pick
+      a pigment from the palette, pick a paper, pick brush behaviour, and
+      paint. Save as a PNG when you're done.
+    </p>
+
+    <p>
+      The interesting part is the integration. The CPU sim from chapters
+      8–10 supports multiple pigments, but the demos so far only used one
+      at a time. Here we keep one <code>{suspended, deposited}</code>
+      pair per pigment in the palette and render them all every frame,
+      composited over the paper via Kubelka-Munk in
+      <code>PS.render.composite</code>.
+    </p>
+
+    <h2>The app</h2>
+
+    <div class="demo">
+      <div class="demo-stage">
+        <canvas id="c" width="640" height="480"></canvas>
+        <div class="demo-hud" id="hud"></div>
+        <div class="demo-controls" id="ctrls"></div>
+      </div>
+      <div class="demo-source-panel" id="src"></div>
+    </div>
+
+    <script type="text/plain" id="demo-12">
+      const PS = ctx.PS;
+      const c = ctx.canvas;
+      const cx = c.getContext('2d');
+      const hudEl = document.getElementById('hud');
+
+      const SIM_W = 320, SIM_H = 240;
+
+      // Per-app state. Sliders mutate this in place.
+      const app = {
+        paper: PS.paper.generate(SIM_W, SIM_H, { type: 'cold-press', seed: 11 }),
+        paperType: 'cold-press',
+        paperSeed: 11,
+        pigmentIdx: 2,                     // current pigment index
+        brushRadius: 9,
+        brushHardness: 0.3,
+        waterLoad: 0.4,
+        pigmentLoad: 0.3,
+        brushMode: 'paint',                // 'paint' | 'water' (pure water for backruns)
+        viscosity: 0.4,
+        capRate: 2.0,
+        evapRate: 0.08,
+        settlingRate: 0.9,
+        edgeStrength: 4.0,
+        granulationMul: 1.0,
+        tiltX: 0,
+        tiltY: 0,
+        paused: false
+      };
+
+      // Per-pigment fields. We allocate one (suspended, deposited) pair for
+      // each pigment in the palette so colours can coexist on the page.
+      const layers = PS.pigments.LIST.map(function (p) {
+        return {
+          pigment: p,
+          suspended: PS.grid.create(SIM_W, SIM_H),
+          deposited: PS.grid.create(SIM_W, SIM_H)
+        };
+      });
+      const suspTmp = PS.grid.create(SIM_W, SIM_H);
+
+      // Fluid + water state.
+      const state = {
+        w: SIM_W, h: SIM_H,
+        water: PS.grid.create(SIM_W, SIM_H),
+        u: PS.grid.create(SIM_W, SIM_H),
+        v: PS.grid.create(SIM_W, SIM_H),
+        scratch: {
+          uTmp: PS.grid.create(SIM_W, SIM_H),
+          vTmp: PS.grid.create(SIM_W, SIM_H),
+          wTmp: PS.grid.create(SIM_W, SIM_H)
+        }
+      };
+      const waterTmp = PS.grid.create(SIM_W, SIM_H);
+      const deposit = PS.grid.create(SIM_W, SIM_H);
+
+      const imageData = cx.createImageData(SIM_W, SIM_H);
+      const simCanvas = document.createElement('canvas');
+      simCanvas.width = SIM_W; simCanvas.height = SIM_H;
+      const simCx = simCanvas.getContext('2d');
+      const fps = PS.fps();
+
+      // ------- controls -------------------------------------------------------
+      // Pigment palette (live swatches built from the KM swatch of each entry).
+      const pigLabel = document.createElement('div');
+      pigLabel.style.fontWeight = '600'; pigLabel.style.margin = '0 0 4px 0';
+      pigLabel.textContent = 'pigment';
+      ctx.controlsEl.appendChild(pigLabel);
+      PS.controls.swatchRow(ctx.controlsEl,
+        PS.pigments.LIST.map(function (p) {
+          return { title: p.name, color: PS.color.rgbToHex(PS.pigments.swatch(p)) };
+        }),
+        { selectedIndex: app.pigmentIdx, onPick: function (i) { app.pigmentIdx = i; } }
+      );
+
+      PS.controls.select(ctx.controlsEl, {
+        label: 'brush mode',
+        options: [
+          { label: 'paint',      value: 'paint' },
+          { label: 'water only', value: 'water' }
+        ],
+        value: app.brushMode,
+        onChange: function (v) { app.brushMode = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'brush radius', min: 2, max: 28, step: 1, value: app.brushRadius,
+        format: function (v) { return v.toFixed(0); },
+        onChange: function (v) { app.brushRadius = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'brush hardness', min: 0, max: 1, step: 0.02, value: app.brushHardness,
+        onChange: function (v) { app.brushHardness = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'water load', min: 0, max: 1, step: 0.02, value: app.waterLoad,
+        onChange: function (v) { app.waterLoad = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'pigment load', min: 0, max: 1, step: 0.02, value: app.pigmentLoad,
+        onChange: function (v) { app.pigmentLoad = v; }
+      });
+
+      const sectionPaper = document.createElement('div');
+      sectionPaper.style.borderTop = '1px solid var(--paper-edge)';
+      sectionPaper.style.margin = '14px 0 6px 0';
+      sectionPaper.style.paddingTop = '10px';
+      sectionPaper.style.fontWeight = '600';
+      sectionPaper.textContent = 'Paper';
+      ctx.controlsEl.appendChild(sectionPaper);
+      PS.controls.select(ctx.controlsEl, {
+        label: 'type',
+        options: [
+          { label: 'cold-press', value: 'cold-press' },
+          { label: 'hot-press',  value: 'hot-press'  },
+          { label: 'rough',      value: 'rough'      }
+        ],
+        value: app.paperType,
+        onChange: function (v) {
+          app.paperType = v;
+          app.paper = PS.paper.generate(SIM_W, SIM_H, { type: v, seed: app.paperSeed });
+        }
+      });
+      PS.controls.button(ctx.controlsEl, {
+        label: 're-roll seed',
+        onClick: function () {
+          app.paperSeed = (Math.random() * 1000) | 0;
+          app.paper = PS.paper.generate(SIM_W, SIM_H, { type: app.paperType, seed: app.paperSeed });
+        }
+      });
+
+      const sectionSim = document.createElement('div');
+      sectionSim.style.borderTop = '1px solid var(--paper-edge)';
+      sectionSim.style.margin = '14px 0 6px 0';
+      sectionSim.style.paddingTop = '10px';
+      sectionSim.style.fontWeight = '600';
+      sectionSim.textContent = 'Simulation';
+      ctx.controlsEl.appendChild(sectionSim);
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'tilt X', min: -0.2, max: 0.2, step: 0.005, value: app.tiltX,
+        onChange: function (v) { app.tiltX = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'tilt Y', min: -0.2, max: 0.2, step: 0.005, value: app.tiltY,
+        onChange: function (v) { app.tiltY = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'viscosity', min: 0.02, max: 2, step: 0.02, value: app.viscosity,
+        onChange: function (v) { app.viscosity = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'capillary', min: 0, max: 8, step: 0.1, value: app.capRate,
+        onChange: function (v) { app.capRate = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'evaporation', min: 0, max: 0.3, step: 0.002, value: app.evapRate,
+        onChange: function (v) { app.evapRate = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'settling', min: 0, max: 3, step: 0.02, value: app.settlingRate,
+        onChange: function (v) { app.settlingRate = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'edge migration', min: 0, max: 12, step: 0.1, value: app.edgeStrength,
+        onChange: function (v) { app.edgeStrength = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'granulation', min: 0, max: 2, step: 0.05, value: app.granulationMul,
+        onChange: function (v) { app.granulationMul = v; }
+      });
+
+      const sectionUtil = document.createElement('div');
+      sectionUtil.style.borderTop = '1px solid var(--paper-edge)';
+      sectionUtil.style.margin = '14px 0 6px 0';
+      sectionUtil.style.paddingTop = '10px';
+      ctx.controlsEl.appendChild(sectionUtil);
+      PS.controls.button(ctx.controlsEl, {
+        label: 'pause', onClick: function () { app.paused = !app.paused; }
+      });
+      PS.controls.button(ctx.controlsEl, {
+        label: 'clear', primary: true,
+        onClick: function () {
+          state.water.fill(0); state.u.fill(0); state.v.fill(0);
+          for (let l = 0; l < layers.length; l++) {
+            layers[l].suspended.fill(0); layers[l].deposited.fill(0);
+          }
+        }
+      });
+      PS.controls.button(ctx.controlsEl, {
+        label: 'save PNG',
+        onClick: function () {
+          // The display canvas already has the up-to-date composite. Use
+          // toDataURL + an anchor click to trigger a download. Works under
+          // file:// because we generate the data URL ourselves.
+          const url = c.toDataURL('image/png');
+          const a = document.createElement('a');
+          a.href = url; a.download = 'paint-sim.png';
+          document.body.appendChild(a); a.click(); a.remove();
+        }
+      });
+
+      // ------- input ---------------------------------------------------------
+      function toSim(e) {
+        const rect = c.getBoundingClientRect();
+        return {
+          x: (e.clientX - rect.left) * (SIM_W / rect.width),
+          y: (e.clientY - rect.top) * (SIM_H / rect.height),
+          pressure: e.pressure || 1
+        };
+      }
+      let drawing = false, lastPt = null;
+      function stamp(a, b) {
+        const isPaint = app.brushMode === 'paint';
+        PS.brush.stroke({ water: state.water, deposit: deposit, w: SIM_W, h: SIM_H }, [a, b], {
+          radius: app.brushRadius, hardness: app.brushHardness,
+          water: app.waterLoad, pigment: isPaint ? app.pigmentLoad : 0
+        });
+        if (isPaint) {
+          // Add the brush deposit into the *current pigment's* suspended field.
+          const susp = layers[app.pigmentIdx].suspended;
+          for (let i = 0; i < deposit.length; i++) {
+            susp[i] += deposit[i];
+            deposit[i] = 0;
+          }
+        } else {
+          deposit.fill(0);
+        }
+      }
+      c.addEventListener('pointerdown', function (e) {
+        c.setPointerCapture(e.pointerId);
+        drawing = true; lastPt = toSim(e); stamp(lastPt, lastPt);
+      });
+      c.addEventListener('pointermove', function (e) {
+        if (!drawing) return;
+        const p = toSim(e); stamp(lastPt, p); lastPt = p;
+      });
+      c.addEventListener('pointerup', function () { drawing = false; lastPt = null; });
+
+      // ------- main loop -----------------------------------------------------
+      // Granulation-aware settle (same as chapter 09, applied per pigment).
+      function settleLayer(layer, dt) {
+        const suspended = layer.suspended;
+        const deposited = layer.deposited;
+        const water = state.water;
+        const dens = layer.pigment.density;
+        const gran = layer.pigment.granulation * app.granulationMul;
+        const paperH = app.paper.height;
+        for (let i = 0; i < suspended.length; i++) {
+          const w = water[i];
+          const drive = w > 1e-3 ? 1 / (w + 0.5) : 1.5;
+          let amt = suspended[i] * app.settlingRate * dens * drive * dt;
+          if (amt > suspended[i]) amt = suspended[i];
+          if (amt < 0) amt = 0;
+          const bias = 1 + (0.5 - paperH[i]) * 2.0 * gran;
+          const take = Math.min(suspended[i], amt * bias);
+          suspended[i] -= take;
+          deposited[i] += take;
+        }
+      }
+
+      PS.raf(function (dt) {
+        fps.update(dt);
+
+        if (!app.paused) {
+          // Clamp dt so a long tab-switch doesn't blow up the sim.
+          const sdt = Math.min(dt, 1 / 30);
+
+          PS.capillary.step(state.water, waterTmp, app.paper.absorbency, SIM_W, SIM_H, sdt, app.capRate);
+          state.water.set(waterTmp);
+
+          PS.fluid.step(state, {
+            dt: sdt, viscosity: app.viscosity,
+            tiltX: app.tiltX, tiltY: app.tiltY, gravity: 9.8
+          });
+
+          // For each layer: advect, edge-migrate, settle.
+          for (let l = 0; l < layers.length; l++) {
+            const lay = layers[l];
+            // Skip layers with negligible mass to save work on the common
+            // case where only one or two pigments are in play.
+            let active = false;
+            for (let i = 0; i < lay.suspended.length; i++) {
+              if (lay.suspended[i] > 1e-5 || lay.deposited[i] > 1e-5) { active = true; break; }
+            }
+            if (!active) continue;
+            PS.pigmentLayer.advect(lay.suspended, suspTmp, state.u, state.v, sdt, SIM_W, SIM_H);
+            lay.suspended.set(suspTmp);
+            PS.pigmentLayer.edgeMigrate(lay.suspended, suspTmp, state.water, sdt, app.edgeStrength, SIM_W, SIM_H);
+            lay.suspended.set(suspTmp);
+            settleLayer(lay, sdt);
+          }
+
+          PS.capillary.evaporate(state.water, sdt, app.evapRate);
+        }
+
+        // Composite all layers each frame.
+        PS.render.composite({
+          paper: app.paper,
+          layers: layers,
+          water: state.water,
+          w: SIM_W, h: SIM_H
+        }, imageData);
+        simCx.putImageData(imageData, 0, 0);
+        cx.imageSmoothingEnabled = false;
+        cx.clearRect(0, 0, c.width, c.height);
+        cx.drawImage(simCanvas, 0, 0, c.width, c.height);
+
+        hudEl.textContent = fps.get().toFixed(0) + ' fps · '
+          + PS.pigments.LIST[app.pigmentIdx].name
+          + (app.paused ? ' · paused' : '');
+      });
+    </script>
+
+    <h2>What this proves</h2>
+    <ul>
+      <li>Every effect from chapters 5–10 composes cleanly. There's nothing app-specific in the simulation — the lib really is the simulator.</li>
+      <li>Multi-pigment is just per-pigment <code>{suspended, deposited}</code> fields. Render iterates layers in order, KM-compositing each one over the running result.</li>
+      <li>Save uses <code>canvas.toDataURL</code> so it works under <code>file://</code> with no plumbing.</li>
+    </ul>
+
+    <div class="callout">
+      <span class="label">where to go from here</span>
+      Open the source for the <code>settleLayer</code> function. That's the
+      single point where each chapter's tweak (granulation bias) gets
+      applied per layer. Add your own — for example, a per-pigment
+      "staining" coefficient that makes some pigments resist lifting more
+      strongly. The lib is small enough to extend in an afternoon.
+    </div>
+
+    <h2>What's next</h2>
+    <p>
+      The advanced track. WebGPU compute shaders, spectral colour, Stam
+      Stable Fluids, Marangoni edge physics, and the rendering pipeline
+      that finally makes blue + yellow look like green.
+    </p>
+  </main>
+</div>
+
+<script>
+  PS.sidebar.inject('12');
+  PS.sidebar.installChapterNav('12');
+  PS.sourceView.mount({
+    scriptId: 'demo-12',
+    panelEl: document.getElementById('src'),
+    ctx: {
+      canvas: document.getElementById('c'),
+      controlsEl: document.getElementById('ctrls'),
+      PS: window.PS
+    }
+  });
+</script>
+</body>
+</html>

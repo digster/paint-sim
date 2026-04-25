@@ -1,0 +1,225 @@
+/* =============================================================================
+ * demo.css — styles for the live demos that appear inside chapters.
+ *
+ * Layout pattern:
+ *   .demo                 -- outer wrapper, sets a frame around the demo.
+ *     .demo-stage         -- the canvas (and any overlay HUD).
+ *     .demo-controls      -- knobs, toggles, colour pickers.
+ *     .demo-source        -- the source-view <pre><code> panel that
+ *                            mirrors the inert <script type="text/plain">.
+ *
+ * Everything here assumes site.css has been loaded first (uses the same
+ * design tokens).
+ * =========================================================================== */
+
+.demo {
+  margin: 28px 0 36px 0;
+  border: 1px solid var(--paper-edge);
+  border-radius: 6px;
+  background: #fbf8f0;
+  overflow: hidden;
+}
+
+.demo-stage {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0;
+  border-bottom: 1px solid var(--paper-edge);
+}
+
+/* The canvas itself. Image rendering is pixelated so the upscale from
+   sim-grid (e.g. 256²) to display (e.g. 512²) looks crisp, not muddy. */
+.demo-stage canvas {
+  display: block;
+  background: #fff;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  cursor: crosshair;
+  touch-action: none;            /* allow pointer events on touch without scroll */
+}
+
+/* HUD overlay (fps, backend banner) — absolutely positioned over the canvas. */
+.demo-stage {
+  position: relative;
+}
+.demo-hud {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  background: rgba(31, 32, 38, 0.78);
+  color: #fff;
+  padding: 3px 8px;
+  border-radius: 3px;
+  pointer-events: none;
+  letter-spacing: 0.02em;
+}
+.demo-hud.right { left: auto; right: 8px; }
+
+/* Controls: rendered by lib/controls.js. We keep DOM minimal — labels are
+   actual <label>s wrapped around <input>s. */
+.demo-controls {
+  flex: 1 1 240px;
+  padding: 16px 18px;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.4;
+  background: #f4eedc;
+  border-left: 1px solid var(--paper-edge);
+  min-width: 240px;
+}
+
+.demo-controls .ctrl {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 12px;
+}
+.demo-controls .ctrl > .row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+.demo-controls .ctrl label {
+  font-weight: 500;
+  color: var(--ink);
+}
+.demo-controls .ctrl .val {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+.demo-controls input[type="range"] {
+  width: 100%;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.demo-controls input[type="color"] {
+  width: 36px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--paper-edge);
+  border-radius: 3px;
+  background: none;
+  cursor: pointer;
+}
+.demo-controls select,
+.demo-controls input[type="checkbox"] {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  accent-color: var(--accent);
+}
+.demo-controls button {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  padding: 5px 10px;
+  border: 1px solid var(--paper-edge);
+  background: #fff;
+  border-radius: 3px;
+  cursor: pointer;
+  margin-right: 6px;
+  margin-bottom: 4px;
+}
+.demo-controls button:hover {
+  background: var(--paper-edge);
+}
+.demo-controls button.primary {
+  background: var(--accent);
+  color: #fff;
+  border-color: var(--accent);
+}
+.demo-controls button.primary:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent-soft);
+}
+
+/* Source panel — the syntax-highlighted view of the demo's actual code. */
+.demo-source-panel {
+  background: #1e1f24;
+  color: #d8d8d4;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.5;
+  padding: 14px 16px;
+  overflow-x: auto;
+}
+.demo-source-panel pre {
+  margin: 0;
+  white-space: pre;
+  tab-size: 2;
+}
+/* Lightweight syntax highlighting tokens emitted by source_view.js. */
+.demo-source-panel .tok-kw { color: #c98aff; }      /* keyword */
+.demo-source-panel .tok-str { color: #b9d394; }     /* string */
+.demo-source-panel .tok-num { color: #f0a878; }     /* number */
+.demo-source-panel .tok-com { color: #6e7783; font-style: italic; } /* comment */
+.demo-source-panel .tok-fn  { color: #7cc1d8; }     /* function name */
+
+.demo-source-panel-header {
+  background: #15161a;
+  color: #9aa0a8;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 6px 14px;
+  border-top: 1px solid #2c2e35;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+/* Side-by-side comparison panels (used in chapter 03, 04, 11, etc.) */
+.compare {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  margin: 18px 0;
+}
+.compare .panel {
+  background: #fff;
+  border: 1px solid var(--paper-edge);
+  border-radius: 4px;
+  padding: 12px;
+  text-align: center;
+}
+.compare .panel .panel-title {
+  font-family: var(--font-sans);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ink-soft);
+  margin-bottom: 8px;
+}
+.compare canvas {
+  display: block;
+  margin: 0 auto;
+  image-rendering: pixelated;
+  background: #fff;
+}
+
+/* Pigment swatch chips — used in chapter 04 and the paint apps. */
+.swatch-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.swatch {
+  width: 28px;
+  height: 28px;
+  border-radius: 3px;
+  border: 2px solid transparent;
+  cursor: pointer;
+  position: relative;
+}
+.swatch.selected { border-color: var(--ink); }
+.swatch[title]:hover::after {
+  content: attr(title);
+  position: absolute;
+  bottom: -22px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  background: var(--ink);
+  color: #fff;
+  padding: 2px 6px;
+  border-radius: 2px;
+  white-space: nowrap;
+  pointer-events: none;
+}

@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>A·03 · Spectral K-M — paint-sim</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../css/site.css">
+<link rel="stylesheet" href="../css/demo.css">
+
+<script src="../lib/core.js"></script>
+<script src="../lib/color.js"></script>
+<script src="../lib/km.js"></script>
+<script src="../lib/pigments.js"></script>
+<script src="../lib/controls.js"></script>
+<script src="../lib/source_view.js"></script>
+<script src="../lib/sidebar.js"></script>
+<script src="../assets/cie1931_cmf.json.js"></script>
+<script src="../assets/spectral_pigments.json.js"></script>
+<script src="../lib/advanced/caps.js"></script>
+<script src="../lib/advanced/spectral.js"></script>
+<script src="../lib/advanced/spectral_km.js"></script>
+</head>
+<body>
+<div class="page">
+  <aside id="sidebar"></aside>
+
+  <main class="content">
+    <h1>Spectral Kubelka-Munk</h1>
+    <p class="subtitle">Advanced 03 · Why blue + yellow finally makes green</p>
+
+    <div id="capsBanner"></div>
+
+    <p>
+      The math we used in foundational chapter 04 is identical to what
+      we'll use here. The only thing that changes is the resolution of
+      the K and S coefficients — three bands (R, G, B) becomes thirty-one
+      bands (every 10 nm from 400 to 700). That single change fixes the
+      blue + yellow problem.
+    </p>
+
+    <h2>The demo: side-by-side mix</h2>
+    <p>
+      Pick two pigments and a mix ratio. Three ramps:
+    </p>
+    <ul>
+      <li><strong>per-RGB K-M</strong> — what foundational chapter 04 does. Reuses <code>lib/km.js</code> with the per-RGB K, S triples from <code>lib/pigments.js</code>.</li>
+      <li><strong>spectral K-M</strong> — uses the 31-band K, S spectra from <code>assets/spectral_pigments.json.js</code>. Mixed K and S are 31-vectors; reflectance is evaluated per band; converted back to sRGB through <code>PS.spectral.toSrgb</code>.</li>
+      <li><strong>delta</strong> — pixelwise difference between the two ramps, scaled up so it's visible.</li>
+    </ul>
+    <p>
+      The interesting thing is the green that emerges in the spectral
+      ramp around the middle of yellow ↔ blue. The per-RGB ramp goes
+      grey through that same region.
+    </p>
+
+    <div class="demo">
+      <div class="demo-stage">
+        <canvas id="c" width="540" height="380"></canvas>
+        <div class="demo-controls" id="ctrls"></div>
+      </div>
+      <div class="demo-source-panel" id="src"></div>
+    </div>
+
+    <script type="text/plain" id="demo-a03">
+      const c = ctx.canvas;
+      const cx = c.getContext('2d');
+      const PS = ctx.PS;
+
+      // Default to Hansa Yellow + Phthalo Blue -- the classic comparison.
+      let aIdx = 0;
+      let bIdx = 2;
+
+      const palette = PS.pigments.LIST;          // per-RGB
+      const sPalette = PS.spectralKm.LIST;       // spectral
+
+      const lblA = document.createElement('div');
+      lblA.style.fontWeight = '600'; lblA.style.margin = '0 0 4px 0';
+      lblA.textContent = 'pigment A';
+      ctx.controlsEl.appendChild(lblA);
+      PS.controls.swatchRow(ctx.controlsEl,
+        palette.map(function (p) {
+          return { title: p.name, color: PS.color.rgbToHex(PS.pigments.swatch(p)) };
+        }),
+        { selectedIndex: aIdx, onPick: function (i) { aIdx = i; render(); } }
+      );
+
+      const lblB = document.createElement('div');
+      lblB.style.fontWeight = '600'; lblB.style.margin = '12px 0 4px 0';
+      lblB.textContent = 'pigment B';
+      ctx.controlsEl.appendChild(lblB);
+      PS.controls.swatchRow(ctx.controlsEl,
+        palette.map(function (p) {
+          return { title: p.name, color: PS.color.rgbToHex(PS.pigments.swatch(p)) };
+        }),
+        { selectedIndex: bIdx, onPick: function (i) { bIdx = i; render(); } }
+      );
+
+      // ----- mixers ----------------------------------------------------------
+      function mixPerRGB(t) {
+        const A = palette[aIdx], B = palette[bIdx];
+        const mixed = {
+          K: [
+            A.K[0] * (1 - t) + B.K[0] * t,
+            A.K[1] * (1 - t) + B.K[1] * t,
+            A.K[2] * (1 - t) + B.K[2] * t
+          ],
+          S: [
+            A.S[0] * (1 - t) + B.S[0] * t,
+            A.S[1] * (1 - t) + B.S[1] * t,
+            A.S[2] * (1 - t) + B.S[2] * t
+          ]
+        };
+        return PS.km.mix([mixed], [1.0]);
+      }
+      function mixSpectral(t) {
+        const A = sPalette[aIdx], B = sPalette[bIdx];
+        // Weighted-mix K and S per band, then evaluate reflectance,
+        // then push through CIE 1931 -> sRGB.
+        return PS.spectralKm.mix([A, B], [1 - t, t]);
+      }
+
+      function fillBand(y, h, mixer, label) {
+        const w = c.width;
+        const id = cx.createImageData(w, h);
+        for (let x = 0; x < w; x++) {
+          const t = x / (w - 1);
+          const rgb = mixer(t);
+          for (let yy = 0; yy < h; yy++) {
+            const p = (yy * w + x) * 4;
+            id.data[p]     = (rgb[0] * 255 + 0.5) | 0;
+            id.data[p + 1] = (rgb[1] * 255 + 0.5) | 0;
+            id.data[p + 2] = (rgb[2] * 255 + 0.5) | 0;
+            id.data[p + 3] = 255;
+          }
+        }
+        cx.putImageData(id, 0, y);
+        cx.fillStyle = '#1f2026';
+        cx.font = '13px -apple-system, sans-serif';
+        cx.fillText(label, 8, y - 4);
+      }
+      function fillDelta(y, h) {
+        const w = c.width;
+        const id = cx.createImageData(w, h);
+        for (let x = 0; x < w; x++) {
+          const t = x / (w - 1);
+          const rgbR = mixPerRGB(t);
+          const rgbS = mixSpectral(t);
+          // Magnify the difference so it's actually visible.
+          const k = 5;
+          const r = PS.clamp(0.5 + (rgbS[0] - rgbR[0]) * k, 0, 1);
+          const g = PS.clamp(0.5 + (rgbS[1] - rgbR[1]) * k, 0, 1);
+          const b = PS.clamp(0.5 + (rgbS[2] - rgbR[2]) * k, 0, 1);
+          for (let yy = 0; yy < h; yy++) {
+            const p = (yy * w + x) * 4;
+            id.data[p]     = (r * 255 + 0.5) | 0;
+            id.data[p + 1] = (g * 255 + 0.5) | 0;
+            id.data[p + 2] = (b * 255 + 0.5) | 0;
+            id.data[p + 3] = 255;
+          }
+        }
+        cx.putImageData(id, 0, y);
+        cx.fillStyle = '#1f2026';
+        cx.font = '13px -apple-system, sans-serif';
+        cx.fillText('delta (×5, mid-grey = no difference)', 8, y - 4);
+      }
+
+      function render() {
+        cx.fillStyle = '#fbf8f0';
+        cx.fillRect(0, 0, c.width, c.height);
+        fillBand(28, 70, mixPerRGB, 'per-RGB K-M (the chapter-04 way)');
+        fillBand(130, 70, mixSpectral, 'spectral K-M (31 bands)');
+        fillDelta(232, 70);
+      }
+      render();
+    </script>
+
+    <h2>What you'll see</h2>
+    <ul>
+      <li><strong>Hansa Yellow + Phthalo Blue</strong>: per-RGB ramp goes via grey; spectral ramp shows a real green band around <code>t = 0.4</code>. The delta panel is brightest in the green channel where the two methods diverge most.</li>
+      <li><strong>Quinacridone Magenta + Hansa Yellow</strong>: both methods agree closely. This is the easy case — neither pigment has a wavelength region where its absorption is "deceptive" at the channel resolution.</li>
+      <li><strong>Burnt Sienna + Ultramarine Blue</strong>: subtle warm-grey shift. Spectral matches what watercolourists actually get when they make this mix to grey out skies in landscapes.</li>
+      <li><strong>Phthalo Blue + Burnt Sienna</strong>: spectral is noticeably warmer — "Indigo-like" — vs the per-RGB which goes neutral.</li>
+    </ul>
+
+    <div class="callout">
+      <span class="label">why "the lesson, not a bug" finally pays off</span>
+      In foundational chapter 04 we deliberately demonstrated that
+      per-RGB K-M can't make blue + yellow into green. That was the
+      whole point: spectral resolution matters. Now you can see — by
+      reading 30 lines of <code>lib/advanced/spectral_km.js</code> — how
+      to fix it without rewriting any other math.
+    </div>
+
+    <h2>What's next</h2>
+    <p>
+      Chapter 04 turns to fluid dynamics. Stam's Stable Fluids with real
+      pressure projection: divergence-free velocity fields and what that
+      means visually.
+    </p>
+  </main>
+</div>
+
+<script>
+  PS.sidebar.inject('a03');
+  PS.sidebar.installChapterNav('a03');
+  PS.advanced.selectBackend().then(function (info) {
+    PS.advanced.banner(document.getElementById('capsBanner'), info);
+  });
+  PS.sourceView.mount({
+    scriptId: 'demo-a03',
+    panelEl: document.getElementById('src'),
+    ctx: {
+      canvas: document.getElementById('c'),
+      controlsEl: document.getElementById('ctrls'),
+      PS: window.PS
+    }
+  });
+</script>
+</body>
+</html>

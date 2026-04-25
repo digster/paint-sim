@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>A·07 · Lattice-Boltzmann — paint-sim</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../css/site.css">
+
+<script src="../lib/core.js"></script>
+<script src="../lib/sidebar.js"></script>
+<script src="../lib/advanced/caps.js"></script>
+</head>
+<body>
+<div class="page">
+  <aside id="sidebar"></aside>
+
+  <main class="content">
+    <h1>Lattice-Boltzmann (D2Q9)</h1>
+    <p class="subtitle">Advanced 07 · An alternative formulation for capillary diffusion</p>
+
+    <div id="capsBanner"></div>
+
+    <p>
+      The Lattice-Boltzmann method (LBM) reformulates fluid simulation
+      as the streaming and collision of microscopic "populations" along
+      a discrete velocity lattice. In 2D, the standard lattice is D2Q9:
+      nine velocities (rest, four axes, four diagonals) per cell.
+    </p>
+
+    <h2>Why LBM here?</h2>
+    <p>
+      Capillary diffusion through paper is an <em>advection-diffusion</em>
+      problem. We can solve it with a Laplacian smoothing (foundational
+      <code>capillary.js</code>) or with LBM streaming. LBM has two
+      pedagogical advantages:
+    </p>
+    <ul>
+      <li>The streaming step is exactly local — no global stencils, no implicit solves. This maps perfectly to GPU compute.</li>
+      <li>Anisotropy is trivial: weight the diagonal velocities differently and you have direction-dependent diffusion (which mimics fibre-aligned flow on real paper).</li>
+    </ul>
+
+    <h2>The two-step update</h2>
+    <p>
+      Each cell holds nine population values <em>f<sub>i</sub></em>,
+      i = 0..8.
+    </p>
+    <ol>
+      <li><strong>Collide</strong>: relax populations toward their equilibrium value <em>f<sub>i</sub><sup>eq</sup></em>(ρ, u) using a single-relaxation-time approximation (BGK):
+        <div class="formula">
+          f<sub>i</sub>* = f<sub>i</sub> − (f<sub>i</sub> − f<sub>i</sub><sup>eq</sup>) / τ
+        </div>
+      </li>
+      <li><strong>Stream</strong>: each population moves to the neighbour cell along its velocity direction:
+        <div class="formula">
+          f<sub>i</sub>(x, t+1) = f<sub>i</sub>*(x − e<sub>i</sub>, t)
+        </div>
+      </li>
+    </ol>
+    <p>
+      Macroscopic density and velocity are recovered as:
+    </p>
+    <div class="formula">
+      ρ = Σ f<sub>i</sub>,&nbsp;&nbsp; ρu = Σ e<sub>i</sub> f<sub>i</sub>
+    </div>
+
+    <h2>Implementation notes</h2>
+    <ul>
+      <li>Storage: 9 channels per cell. Pack as three RGBA32F textures (12 floats per cell, 3 wasted slots).</li>
+      <li>Workgroup size 8×8 — one workgroup updates 64 cells, fits a wavefront.</li>
+      <li>Boundary conditions: no-slip walls use "bounce-back" — the population that would leave the wall is reflected back into the cell. This is one of LBM's tidy features.</li>
+      <li>For paper-coupled diffusion: scale the relaxation time τ per-cell by the local <code>absorbency</code> field. The shader reads <code>uAbsorb</code> and computes a per-cell τ.</li>
+    </ul>
+
+    <div class="callout">
+      <span class="label">when LBM beats Stam</span>
+      Stam fluids are excellent for incompressible Eulerian flow; LBM is
+      excellent for anisotropic diffusion problems. For a watercolour
+      sim, the typical split would be: Stam for the overall water-and-
+      pigment advection, LBM for the paper-fibre capillary spread. The
+      two run in different stages and don't collide.
+    </div>
+  </main>
+</div>
+
+<script>
+  PS.sidebar.inject('a07');
+  PS.sidebar.installChapterNav('a07');
+  PS.advanced.selectBackend().then(function (info) {
+    PS.advanced.banner(document.getElementById('capsBanner'), info);
+  });
+</script>
+</body>
+</html>

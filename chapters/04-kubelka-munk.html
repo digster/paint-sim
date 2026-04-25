@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>04 · Kubelka-Munk — paint-sim</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../css/site.css">
+<link rel="stylesheet" href="../css/demo.css">
+
+<script src="../lib/core.js"></script>
+<script src="../lib/color.js"></script>
+<script src="../lib/km.js"></script>
+<script src="../lib/pigments.js"></script>
+<script src="../lib/controls.js"></script>
+<script src="../lib/source_view.js"></script>
+<script src="../lib/sidebar.js"></script>
+</head>
+<body>
+<div class="page">
+  <aside id="sidebar"></aside>
+
+  <main class="content">
+    <h1>Kubelka-Munk</h1>
+    <p class="subtitle">Chapter 04 · Foundations</p>
+
+    <p>
+      Kubelka and Munk (1931) gave us a closed-form model for the
+      reflectance of a pigment layer. It says: each pigment has two
+      coefficients per wavelength — an absorption <em>K</em> and a
+      scattering <em>S</em>. For a thick (opaque) layer, the reflectance is
+    </p>
+    <div class="formula">
+      R = 1 + K/S − √( (K/S)² + 2·K/S )
+    </div>
+    <p>
+      For a finite-thickness layer over a substrate of reflectance
+      <em>R<sub>g</sub></em>, the closed-form result is messier (it
+      involves a hyperbolic cotangent), but the idea is the same: opaque
+      pigments are dominated by their <em>K/S</em> ratio, transparent
+      pigments depend on the substrate.
+    </p>
+    <p>
+      To <em>mix</em> pigments, we add their <em>K</em> and <em>S</em>
+      coefficients in proportion to concentration, then evaluate the
+      reflectance with the mixed coefficients. That single rule is the
+      whole reason real paint behaves so differently from naive RGB
+      averaging.
+    </p>
+
+    <h2>The demo: pick two pigments and mix them</h2>
+    <p>
+      Click two pigments from the palette, then drag the slider to mix.
+      The middle stripe shows three rows: naive sRGB averaging, CMY-multiply,
+      and Kubelka-Munk. KM does a real opacity composite over a paper
+      substrate.
+    </p>
+
+    <div class="demo">
+      <div class="demo-stage">
+        <canvas id="c" width="540" height="320"></canvas>
+        <div class="demo-controls" id="ctrls"></div>
+      </div>
+      <div class="demo-source-panel" id="src"></div>
+    </div>
+
+    <script type="text/plain" id="demo-04">
+      const c = ctx.canvas;
+      const cx = c.getContext('2d');
+      const PS = ctx.PS;
+
+      // Two pigment indices into PS.pigments.LIST. Defaults are Hansa
+      // Yellow (0) and Phthalo Blue (2) so the famous yellow+blue=?
+      // discussion plays out immediately.
+      let aIdx = 0;
+      let bIdx = 2;
+      let mass = 1.0;     // pigment "thickness" -- how much paint is on the page
+
+      const palette = PS.pigments.LIST;
+
+      // Selectors. Two swatch rows let the user pick A and B from the same
+      // palette. Each pigment is shown by its swatch() (a thick-layer KM
+      // sample of the pure pigment).
+      const lblA = document.createElement('div');
+      lblA.style.fontWeight = '600';
+      lblA.style.margin = '0 0 4px 0';
+      lblA.textContent = 'pigment A';
+      ctx.controlsEl.appendChild(lblA);
+      const swA = PS.controls.swatchRow(ctx.controlsEl,
+        palette.map(function (p) {
+          const rgb = PS.pigments.swatch(p);
+          return { title: p.name, color: PS.color.rgbToHex(rgb) };
+        }),
+        { selectedIndex: aIdx, onPick: function (i) { aIdx = i; render(); } }
+      );
+
+      const lblB = document.createElement('div');
+      lblB.style.fontWeight = '600';
+      lblB.style.margin = '12px 0 4px 0';
+      lblB.textContent = 'pigment B';
+      ctx.controlsEl.appendChild(lblB);
+      const swB = PS.controls.swatchRow(ctx.controlsEl,
+        palette.map(function (p) {
+          const rgb = PS.pigments.swatch(p);
+          return { title: p.name, color: PS.color.rgbToHex(rgb) };
+        }),
+        { selectedIndex: bIdx, onPick: function (i) { bIdx = i; render(); } }
+      );
+
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'layer thickness', min: 0.05, max: 4, step: 0.05, value: mass,
+        format: function (v) { return v.toFixed(2); },
+        onChange: function (v) { mass = v; render(); }
+      });
+
+      // ----- helpers ----------------------------------------------------------
+      function fillBand(y, h, mixer) {
+        const w = c.width;
+        const id = cx.createImageData(w, h);
+        for (let x = 0; x < w; x++) {
+          const t = x / (w - 1);
+          const rgb = mixer(t);
+          for (let yy = 0; yy < h; yy++) {
+            const p = (yy * w + x) * 4;
+            id.data[p]     = (rgb[0] * 255 + 0.5) | 0;
+            id.data[p + 1] = (rgb[1] * 255 + 0.5) | 0;
+            id.data[p + 2] = (rgb[2] * 255 + 0.5) | 0;
+            id.data[p + 3] = 255;
+          }
+        }
+        cx.putImageData(id, 0, y);
+      }
+
+      function label(text, y) {
+        cx.fillStyle = '#1f2026';
+        cx.font = '13px -apple-system, sans-serif';
+        cx.fillText(text, 8, y);
+      }
+
+      // sRGB / CMY mixers reuse pigment swatch colours so we compare
+      // apples-to-apples (same source colours, three different mix rules).
+      function mixSrgb(t) {
+        const A = PS.pigments.swatch(palette[aIdx]);
+        const B = PS.pigments.swatch(palette[bIdx]);
+        return PS.color.mixSrgb(A, B, t);
+      }
+      function mixCmy(t) {
+        const Aa = PS.pigments.swatch(palette[aIdx]);
+        const Bb = PS.pigments.swatch(palette[bIdx]);
+        const al = [
+          PS.color.srgbToLinear(Aa[0]),
+          PS.color.srgbToLinear(Aa[1]),
+          PS.color.srgbToLinear(Aa[2])
+        ];
+        const bl = [
+          PS.color.srgbToLinear(Bb[0]),
+          PS.color.srgbToLinear(Bb[1]),
+          PS.color.srgbToLinear(Bb[2])
+        ];
+        const cm = [
+          (1 - al[0]) * (1 - t) + (1 - bl[0]) * t,
+          (1 - al[1]) * (1 - t) + (1 - bl[1]) * t,
+          (1 - al[2]) * (1 - t) + (1 - bl[2]) * t
+        ];
+        return [
+          PS.color.linearToSrgb(1 - cm[0]),
+          PS.color.linearToSrgb(1 - cm[1]),
+          PS.color.linearToSrgb(1 - cm[2])
+        ];
+      }
+      // KM: build a virtual "mixed pigment" with weighted K and S, then
+      // composite that pigment over the paper at the chosen thickness.
+      function mixKm(t) {
+        const A = palette[aIdx], B = palette[bIdx];
+        const mixed = {
+          K: [
+            A.K[0] * (1 - t) + B.K[0] * t,
+            A.K[1] * (1 - t) + B.K[1] * t,
+            A.K[2] * (1 - t) + B.K[2] * t
+          ],
+          S: [
+            A.S[0] * (1 - t) + B.S[0] * t,
+            A.S[1] * (1 - t) + B.S[1] * t,
+            A.S[2] * (1 - t) + B.S[2] * t
+          ]
+        };
+        // Substrate: warm watercolour-paper white.
+        const paper = [0.97, 0.95, 0.90];
+        return PS.km.compositeOver(paper, mixed, mass);
+      }
+
+      function render() {
+        cx.fillStyle = '#f7f3ec';
+        cx.fillRect(0, 0, c.width, c.height);
+        fillBand(22, 60, mixSrgb);
+        label('naive sRGB averaging', 18);
+        fillBand(112, 60, mixCmy);
+        label('CMY-multiply', 108);
+        fillBand(202, 60, mixKm);
+        label('Kubelka-Munk (per-RGB)', 198);
+      }
+
+      render();
+    </script>
+
+    <h2>Try the famous combinations</h2>
+    <ul>
+      <li><strong>Hansa Yellow + Phthalo Blue</strong>: KM is the cleanest of the three but still grayer than what real paint gives. Per-RGB KM still doesn't have enough wavelengths to nail this mix.</li>
+      <li><strong>Quinacridone Magenta + Hansa Yellow</strong>: KM produces a vivid orange that all three models get roughly right. This pair has dominant absorbing channels that don't overlap, which is the easy case.</li>
+      <li><strong>Burnt Sienna + Ultramarine Blue</strong>: KM gives the warm, granulating gray that watercolourists actually use in landscapes. Naive sRGB makes it muddy brown.</li>
+      <li><strong>Titanium White + Phthalo Blue</strong>: KM correctly lightens (white scatters strongly), the others just average toward a pale washy hue.</li>
+    </ul>
+
+    <div class="callout">
+      <span class="label">the lesson, not a bug</span>
+      Per-RGB KM cannot make blue + yellow into a saturated green. That is
+      because real KM is <em>spectral</em> — it tracks reflectance at many
+      wavelengths, and the green that emerges from yellow + blue lives in
+      a region of the spectrum that gets squeezed out when you collapse to
+      three channels. The advanced track restores those wavelengths and
+      shows the same mix making a true green.
+    </div>
+
+    <h2>What's next</h2>
+    <p>
+      We have a colour model that can describe layered pigments. Now we
+      need surfaces. Chapter 05 generates a paper texture and starts using
+      the brush primitive from <code>lib/brush.js</code> — the first time
+      we touch the simulation grid.
+    </p>
+  </main>
+</div>
+
+<script>
+  PS.sidebar.inject('04');
+  PS.sidebar.installChapterNav('04');
+  PS.sourceView.mount({
+    scriptId: 'demo-04',
+    panelEl: document.getElementById('src'),
+    ctx: {
+      canvas: document.getElementById('c'),
+      controlsEl: document.getElementById('ctrls'),
+      PS: window.PS
+    }
+  });
+</script>
+</body>
+</html>

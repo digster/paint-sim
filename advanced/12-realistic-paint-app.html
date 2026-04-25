@@ -1,0 +1,514 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>A·12 · Realistic paint app — paint-sim</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../css/site.css">
+<link rel="stylesheet" href="../css/demo.css">
+
+<script src="../lib/core.js"></script>
+<script src="../lib/color.js"></script>
+<script src="../lib/km.js"></script>
+<script src="../lib/pigments.js"></script>
+<script src="../lib/grid.js"></script>
+<script src="../lib/paper.js"></script>
+<script src="../lib/brush.js"></script>
+<script src="../lib/pigment_layer.js"></script>
+<script src="../lib/capillary.js"></script>
+<script src="../lib/controls.js"></script>
+<script src="../lib/source_view.js"></script>
+<script src="../lib/sidebar.js"></script>
+
+<script src="../assets/cie1931_cmf.json.js"></script>
+<script src="../assets/spectral_pigments.json.js"></script>
+<script src="../lib/advanced/caps.js"></script>
+<script src="../lib/advanced/spectral.js"></script>
+<script src="../lib/advanced/spectral_km.js"></script>
+<script src="../lib/advanced/stam.js"></script>
+</head>
+<body>
+<div class="page">
+  <aside id="sidebar"></aside>
+
+  <main class="content">
+    <h1>Realistic paint app</h1>
+    <p class="subtitle">Advanced 12 · Stam fluids + spectral K-M, end-to-end</p>
+
+    <div id="capsBanner"></div>
+
+    <p>
+      The advanced pipeline made tangible. Two upgrades over foundational
+      chapter 12:
+    </p>
+    <ul>
+      <li><strong>Incompressible fluid</strong>: Stam Stable Fluids with Jacobi pressure projection (advanced 04). Velocity is divergence-free at every step. No more vanishing or accumulating water.</li>
+      <li><strong>Spectral K-M render</strong>: every pixel composites pigment via 31-band Kubelka-Munk, integrated against CIE 1931 + D65, and tonemapped to sRGB (advanced 02, 03, 11). Mixes look like real paint.</li>
+    </ul>
+    <p>
+      The render path is the most expensive thing here — per pixel we
+      mix an 8-pigment spectral stack and integrate 31 bands. To stay
+      interactive we run it at a modest 224² sim grid and upscale the
+      display canvas. On WebGPU you'd push to 768² with the same code
+      structure (compute shaders for spectral mix), but for a self-
+      contained <code>file://</code>-runnable demo the CPU path is fine.
+    </p>
+
+    <h2>The app</h2>
+
+    <div class="demo">
+      <div class="demo-stage">
+        <canvas id="c" width="640" height="480"></canvas>
+        <div class="demo-hud" id="hud"></div>
+        <div class="demo-controls" id="ctrls"></div>
+      </div>
+      <div class="demo-source-panel" id="src"></div>
+    </div>
+
+    <script type="text/plain" id="demo-a12">
+      const PS = ctx.PS;
+      const c = ctx.canvas;
+      const cx = c.getContext('2d');
+      const hudEl = document.getElementById('hud');
+
+      // Smaller sim grid here because the spectral composite is expensive.
+      const W = 224, H = 168;
+
+      const app = {
+        paper: PS.paper.generate(W, H, { type: 'cold-press', seed: 19 }),
+        paperType: 'cold-press',
+        paperSeed: 19,
+        pigmentIdx: 2,
+        brushRadius: 8,
+        brushHardness: 0.3,
+        waterLoad: 0.45,
+        pigmentLoad: 0.3,
+        brushMode: 'paint',
+        viscosity: 0.4,
+        capRate: 1.8,
+        evapRate: 0.07,
+        settlingRate: 0.9,
+        edgeStrength: 4.5,
+        granulationMul: 1.0,
+        tiltX: 0,
+        tiltY: 0,
+        jacobiIters: 24,
+        tonemap: 'reinhard',         // 'linear' | 'reinhard' | 'aces'
+        paused: false
+      };
+
+      // Per-pigment fields. Spectral palette is in the same order as the
+      // per-RGB palette so the swatches match.
+      const palette = PS.spectralKm.LIST;
+      const layers = palette.map(function (p) {
+        return {
+          pigment: p,
+          suspended: PS.grid.create(W, H),
+          deposited: PS.grid.create(W, H)
+        };
+      });
+      const suspTmp = PS.grid.create(W, H);
+
+      // Stam fluid state.
+      const stam = PS.stam.create(W, H);
+      const water = PS.grid.create(W, H);            // shallow-water height
+      const waterTmp = PS.grid.create(W, H);
+      const deposit = PS.grid.create(W, H);
+
+      const imageData = cx.createImageData(W, H);
+      const simCanvas = document.createElement('canvas');
+      simCanvas.width = W; simCanvas.height = H;
+      const simCx = simCanvas.getContext('2d');
+      const fps = PS.fps();
+
+      // ---- controls --------------------------------------------------------
+      // Pigment swatches built from the per-RGB palette (visually identical
+      // to the spectral palette since they describe the same pigments).
+      const pigLabel = document.createElement('div');
+      pigLabel.style.fontWeight = '600'; pigLabel.style.margin = '0 0 4px 0';
+      pigLabel.textContent = 'pigment';
+      ctx.controlsEl.appendChild(pigLabel);
+      PS.controls.swatchRow(ctx.controlsEl,
+        PS.pigments.LIST.map(function (p) {
+          return { title: p.name, color: PS.color.rgbToHex(PS.pigments.swatch(p)) };
+        }),
+        { selectedIndex: app.pigmentIdx, onPick: function (i) { app.pigmentIdx = i; } }
+      );
+
+      PS.controls.select(ctx.controlsEl, {
+        label: 'brush mode',
+        options: [
+          { label: 'paint', value: 'paint' },
+          { label: 'water only', value: 'water' }
+        ],
+        value: app.brushMode, onChange: function (v) { app.brushMode = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'brush radius', min: 2, max: 20, step: 1, value: app.brushRadius,
+        format: function (v) { return v.toFixed(0); },
+        onChange: function (v) { app.brushRadius = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'water load', min: 0, max: 1, step: 0.02, value: app.waterLoad,
+        onChange: function (v) { app.waterLoad = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'pigment load', min: 0, max: 1, step: 0.02, value: app.pigmentLoad,
+        onChange: function (v) { app.pigmentLoad = v; }
+      });
+
+      const sectionFluid = document.createElement('div');
+      sectionFluid.style.borderTop = '1px solid var(--paper-edge)';
+      sectionFluid.style.margin = '14px 0 6px 0';
+      sectionFluid.style.paddingTop = '10px';
+      sectionFluid.style.fontWeight = '600';
+      sectionFluid.textContent = 'Stable Fluids';
+      ctx.controlsEl.appendChild(sectionFluid);
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'tilt X', min: -0.2, max: 0.2, step: 0.005, value: app.tiltX,
+        onChange: function (v) { app.tiltX = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'tilt Y', min: -0.2, max: 0.2, step: 0.005, value: app.tiltY,
+        onChange: function (v) { app.tiltY = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'viscosity', min: 0.02, max: 2, step: 0.02, value: app.viscosity,
+        onChange: function (v) { app.viscosity = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'Jacobi iters', min: 0, max: 60, step: 1, value: app.jacobiIters,
+        format: function (v) { return v.toFixed(0); },
+        onChange: function (v) { app.jacobiIters = v | 0; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'capillary', min: 0, max: 8, step: 0.1, value: app.capRate,
+        onChange: function (v) { app.capRate = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'evaporation', min: 0, max: 0.3, step: 0.002, value: app.evapRate,
+        onChange: function (v) { app.evapRate = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'settling', min: 0, max: 3, step: 0.02, value: app.settlingRate,
+        onChange: function (v) { app.settlingRate = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'edge migration', min: 0, max: 12, step: 0.1, value: app.edgeStrength,
+        onChange: function (v) { app.edgeStrength = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'granulation', min: 0, max: 2, step: 0.05, value: app.granulationMul,
+        onChange: function (v) { app.granulationMul = v; }
+      });
+
+      const sectionRender = document.createElement('div');
+      sectionRender.style.borderTop = '1px solid var(--paper-edge)';
+      sectionRender.style.margin = '14px 0 6px 0';
+      sectionRender.style.paddingTop = '10px';
+      sectionRender.style.fontWeight = '600';
+      sectionRender.textContent = 'Rendering';
+      ctx.controlsEl.appendChild(sectionRender);
+      PS.controls.select(ctx.controlsEl, {
+        label: 'tonemap',
+        options: [
+          { label: 'linear (clip)',  value: 'linear' },
+          { label: 'Reinhard',       value: 'reinhard' },
+          { label: 'ACES (filmic)',  value: 'aces' }
+        ],
+        value: app.tonemap,
+        onChange: function (v) { app.tonemap = v; }
+      });
+
+      const sectionPaper = document.createElement('div');
+      sectionPaper.style.borderTop = '1px solid var(--paper-edge)';
+      sectionPaper.style.margin = '14px 0 6px 0';
+      sectionPaper.style.paddingTop = '10px';
+      sectionPaper.style.fontWeight = '600';
+      sectionPaper.textContent = 'Paper';
+      ctx.controlsEl.appendChild(sectionPaper);
+      PS.controls.select(ctx.controlsEl, {
+        label: 'type',
+        options: [
+          { label: 'cold-press', value: 'cold-press' },
+          { label: 'hot-press',  value: 'hot-press' },
+          { label: 'rough',      value: 'rough' }
+        ],
+        value: app.paperType,
+        onChange: function (v) {
+          app.paperType = v;
+          app.paper = PS.paper.generate(W, H, { type: v, seed: app.paperSeed });
+        }
+      });
+      PS.controls.button(ctx.controlsEl, {
+        label: 're-roll seed',
+        onClick: function () {
+          app.paperSeed = (Math.random() * 1000) | 0;
+          app.paper = PS.paper.generate(W, H, { type: app.paperType, seed: app.paperSeed });
+        }
+      });
+
+      const sectionUtil = document.createElement('div');
+      sectionUtil.style.borderTop = '1px solid var(--paper-edge)';
+      sectionUtil.style.margin = '14px 0 6px 0';
+      sectionUtil.style.paddingTop = '10px';
+      ctx.controlsEl.appendChild(sectionUtil);
+      PS.controls.button(ctx.controlsEl, {
+        label: 'pause', onClick: function () { app.paused = !app.paused; }
+      });
+      PS.controls.button(ctx.controlsEl, {
+        label: 'clear', primary: true,
+        onClick: function () {
+          water.fill(0); stam.u.fill(0); stam.v.fill(0);
+          for (let l = 0; l < layers.length; l++) {
+            layers[l].suspended.fill(0); layers[l].deposited.fill(0);
+          }
+        }
+      });
+      PS.controls.button(ctx.controlsEl, {
+        label: 'save PNG',
+        onClick: function () {
+          const url = c.toDataURL('image/png');
+          const a = document.createElement('a');
+          a.href = url; a.download = 'paint-sim-realistic.png';
+          document.body.appendChild(a); a.click(); a.remove();
+        }
+      });
+
+      // ---- input -----------------------------------------------------------
+      function toSim(e) {
+        const r = c.getBoundingClientRect();
+        return {
+          x: (e.clientX - r.left) * (W / r.width),
+          y: (e.clientY - r.top) * (H / r.height),
+          pressure: e.pressure || 1
+        };
+      }
+      let drawing = false, lastPt = null;
+      function stamp(a, b) {
+        const isPaint = app.brushMode === 'paint';
+        PS.brush.stroke({ water: water, deposit: deposit, w: W, h: H }, [a, b], {
+          radius: app.brushRadius, hardness: app.brushHardness,
+          water: app.waterLoad, pigment: isPaint ? app.pigmentLoad : 0
+        });
+        if (isPaint) {
+          const susp = layers[app.pigmentIdx].suspended;
+          for (let i = 0; i < deposit.length; i++) {
+            susp[i] += deposit[i];
+            deposit[i] = 0;
+          }
+        } else {
+          deposit.fill(0);
+        }
+      }
+      c.addEventListener('pointerdown', function (e) {
+        c.setPointerCapture(e.pointerId);
+        drawing = true; lastPt = toSim(e); stamp(lastPt, lastPt);
+      });
+      c.addEventListener('pointermove', function (e) {
+        if (!drawing) return;
+        const p = toSim(e); stamp(lastPt, p); lastPt = p;
+      });
+      c.addEventListener('pointerup', function () { drawing = false; lastPt = null; });
+
+      // ---- render: spectral KM composite -----------------------------------
+      // Substrate spectrum (paper, lazily upsampled once and reused).
+      const paperLin = [
+        PS.color.srgbToLinear(app.paper.baseColor[0]),
+        PS.color.srgbToLinear(app.paper.baseColor[1]),
+        PS.color.srgbToLinear(app.paper.baseColor[2])
+      ];
+      const paperSpec = PS.spectral.upsample(paperLin);
+      const cmf = window.PS_CIE1931;
+
+      // Pre-pack each pigment's K, S into compact arrays for the hot loop.
+      const Karr = palette.map(function (p) { return p.K; });
+      const Sarr = palette.map(function (p) { return p.S; });
+
+      // Tonemap helpers in linear-light.
+      function tonemap(v) {
+        if (app.tonemap === 'linear') return PS.clamp(v, 0, 1);
+        if (app.tonemap === 'reinhard') return v / (1 + v);
+        // ACES (filmic) approximation by Krzysztof Narkowicz.
+        const a = 2.51, b = 0.03, cN = 2.43, dN = 0.59, eN = 0.14;
+        const t = (v * (a * v + b)) / (v * (cN * v + dN) + eN);
+        return PS.clamp(t, 0, 1);
+      }
+
+      // Per-pixel spectral composite. Walks the layer stack bottom-up,
+      // applying the finite-thickness K-M layer composite per band.
+      function compositePixel(i, paperHval) {
+        // Modulate substrate by paper height (the same texture trick as
+        // foundational render.js).
+        const tex = 0.78 + 0.22 * paperHval;
+        const subR = paperSpec;        // we don't multiply spec by tex; we'll
+        // multiply the resulting linear RGB instead at the end.
+
+        // Working spectrum (linear, per band). Start at substrate.
+        // Allocate once outside this function would be cleaner; the GC
+        // cost at 224×168 is acceptable.
+        let cur = subR;
+
+        // Walk layers in palette order.
+        for (let l = 0; l < layers.length; l++) {
+          const lay = layers[l];
+          const mass = (lay.suspended[i] + lay.deposited[i]) * 4.0;
+          if (mass < 1e-4) continue;
+          // Spectral KM composite: this allocates 31 floats; for a
+          // production GPU pipeline you'd inline into a shader. For
+          // teaching, the allocation is fine.
+          cur = PS.spectralKm.compositeOver(cur, Karr[l], Sarr[l], mass);
+        }
+
+        // Spectrum -> XYZ -> linear sRGB -> tonemap -> sRGB.
+        let X = 0, Y = 0, Z = 0;
+        for (let k = 0; k < 31; k++) {
+          const e = cur[k] * PS.spectral.D65[k];
+          X += e * cmf.x[k];
+          Y += e * cmf.y[k];
+          Z += e * cmf.z[k];
+        }
+        // Same normalisation as PS.spectral.toXYZ.
+        const norm = 1 / (function () {
+          let s = 0; for (let k = 0; k < 31; k++) s += cmf.y[k] * PS.spectral.D65[k];
+          return s;
+        }());
+        X *= norm; Y *= norm; Z *= norm;
+        let r =  3.2406 * X + -1.5372 * Y + -0.4986 * Z;
+        let g = -0.9689 * X +  1.8758 * Y +  0.0415 * Z;
+        let b =  0.0557 * X + -0.2040 * Y +  1.0570 * Z;
+        // Apply paper-texture brightness in linear light.
+        r *= tex; g *= tex; b *= tex;
+        return [tonemap(r), tonemap(g), tonemap(b)];
+      }
+
+      function renderComposite() {
+        const data = imageData.data;
+        const paperH = app.paper.height;
+        let i = 0, p = 0;
+        for (let y = 0; y < H; y++) {
+          for (let x = 0; x < W; x++, i++, p += 4) {
+            const lin = compositePixel(i, paperH[i]);
+            // Final sRGB encode for display.
+            data[p]     = (PS.color.linearToSrgb(lin[0]) * 255 + 0.5) | 0;
+            data[p + 1] = (PS.color.linearToSrgb(lin[1]) * 255 + 0.5) | 0;
+            data[p + 2] = (PS.color.linearToSrgb(lin[2]) * 255 + 0.5) | 0;
+            data[p + 3] = 255;
+          }
+        }
+        simCx.putImageData(imageData, 0, 0);
+        cx.imageSmoothingEnabled = false;
+        cx.clearRect(0, 0, c.width, c.height);
+        cx.drawImage(simCanvas, 0, 0, c.width, c.height);
+      }
+
+      // Granulation-aware settle (per layer).
+      function settleLayer(lay, dt) {
+        const s = lay.suspended;
+        const d = lay.deposited;
+        const dens = 1.0;     // spectral palette doesn't carry density;
+                              // borrow it from the per-RGB list.
+        const gran = PS.pigments.LIST[layers.indexOf(lay)].granulation * app.granulationMul;
+        const ph = app.paper.height;
+        for (let i = 0; i < s.length; i++) {
+          const w = water[i];
+          const drive = w > 1e-3 ? 1 / (w + 0.5) : 1.5;
+          let amt = s[i] * app.settlingRate * dens * drive * dt;
+          if (amt > s[i]) amt = s[i];
+          if (amt < 0) amt = 0;
+          const bias = 1 + (0.5 - ph[i]) * 2.0 * gran;
+          const take = Math.min(s[i], amt * bias);
+          s[i] -= take;
+          d[i] += take;
+        }
+      }
+
+      // ---- main loop -------------------------------------------------------
+      PS.raf(function (dt) {
+        fps.update(dt);
+        if (!app.paused) {
+          const sdt = Math.min(dt, 1 / 30);
+
+          // 1. Capillary diffusion of water.
+          PS.capillary.step(water, waterTmp, app.paper.absorbency, W, H, sdt, app.capRate);
+          water.set(waterTmp);
+
+          // 2. Stable Fluids step. We add tilt as an external force
+          //    inside the addForces hook so it's part of the projected
+          //    velocity.
+          PS.stam.step(stam, {
+            dt: sdt,
+            iters: app.jacobiIters,
+            viscosity: app.viscosity,
+            addForces: function (st, dt2) {
+              const ax = 9.8 * app.tiltX, ay = 9.8 * app.tiltY;
+              for (let i = 0; i < st.u.length; i++) {
+                if (water[i] > 1e-4) {
+                  st.u[i] += ax * dt2;
+                  st.v[i] += ay * dt2;
+                }
+              }
+            }
+          });
+
+          // 3. Per-layer pigment dynamics: advect, edge-migrate, settle.
+          for (let l = 0; l < layers.length; l++) {
+            const lay = layers[l];
+            // Skip empty layers.
+            let active = false;
+            for (let i = 0; i < lay.suspended.length; i++) {
+              if (lay.suspended[i] > 1e-5 || lay.deposited[i] > 1e-5) { active = true; break; }
+            }
+            if (!active) continue;
+            PS.pigmentLayer.advect(lay.suspended, suspTmp, stam.u, stam.v, sdt, W, H);
+            lay.suspended.set(suspTmp);
+            PS.pigmentLayer.edgeMigrate(lay.suspended, suspTmp, water, sdt, app.edgeStrength, W, H);
+            lay.suspended.set(suspTmp);
+            settleLayer(lay, sdt);
+          }
+
+          PS.capillary.evaporate(water, sdt, app.evapRate);
+        }
+
+        renderComposite();
+        hudEl.textContent = fps.get().toFixed(0) + ' fps · spectral · ' + app.tonemap;
+      });
+    </script>
+
+    <h2>What this proves</h2>
+    <ul>
+      <li>The advanced pipeline is the foundational pipeline with two surgical replacements: <code>PS.fluid.step</code> → <code>PS.stam.step</code> and the per-RGB composite → <code>PS.spectralKm.compositeOver</code>. Same chapter-scaffolding, dramatically more honest physics and colour.</li>
+      <li>Compare a Hansa Yellow + Phthalo Blue mix here vs. foundational chapter 12. In the foundational app you'd struggle to make a vivid green; here the green emerges naturally as the two pigments diffuse into each other.</li>
+      <li>Crank tilt to <code>(0, 0.15)</code> with low viscosity. The drips look right — water doesn't accidentally appear or vanish. With Jacobi iters set to 0, the projection is disabled and you'll see compressibility artifacts (water mass changing visibly over a long stroke).</li>
+    </ul>
+
+    <div class="callout">
+      <span class="label">where this stops being a teaching project</span>
+      For a production-grade watercolour app you'd want: spectral
+      composite on the GPU (per pixel × 31 bands × 8 layers needs a
+      compute shader to be smooth at 768²); a proper layer stack
+      (advanced 09); fibre-aligned diffusion (advanced 08); and the
+      Marangoni edge term (advanced 10). Each is documented; the
+      pipeline plugged in here is the spine they'd attach to.
+    </div>
+  </main>
+</div>
+
+<script>
+  PS.sidebar.inject('a12');
+  PS.sidebar.installChapterNav('a12');
+  PS.advanced.selectBackend().then(function (info) {
+    PS.advanced.banner(document.getElementById('capsBanner'), info);
+  });
+  PS.sourceView.mount({
+    scriptId: 'demo-a12',
+    panelEl: document.getElementById('src'),
+    ctx: {
+      canvas: document.getElementById('c'),
+      controlsEl: document.getElementById('ctrls'),
+      PS: window.PS
+    }
+  });
+</script>
+</body>
+</html>

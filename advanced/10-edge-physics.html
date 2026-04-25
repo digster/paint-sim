@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>A·10 · Edge physics — paint-sim</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../css/site.css">
+
+<script src="../lib/core.js"></script>
+<script src="../lib/sidebar.js"></script>
+<script src="../lib/advanced/caps.js"></script>
+</head>
+<body>
+<div class="page">
+  <aside id="sidebar"></aside>
+
+  <main class="content">
+    <h1>Edge physics</h1>
+    <p class="subtitle">Advanced 10 · Marangoni flow &amp; the coffee-ring effect</p>
+
+    <div id="capsBanner"></div>
+
+    <p>
+      In the foundational track we got the dark-edge halo by applying an
+      <em>ad hoc</em> "outward velocity" proportional to the negative
+      water gradient. It works, and it's cheap, but it's a phenomenological
+      shortcut. The real physics is two coupled effects:
+    </p>
+    <ol>
+      <li><strong>Capillary outward flow.</strong> The perimeter of a wet stroke evaporates faster (more surface area per unit mass). To replace the lost water, fluid is pulled from the wetter interior toward the perimeter.</li>
+      <li><strong>Marangoni flow.</strong> Surface tension depends on temperature and on dissolved-substance concentration. A gradient of either drives a flow along the surface. In a drying watercolour patch, the perimeter is cooler (evaporation cools) <em>and</em> more concentrated, both of which push fluid outward.</li>
+    </ol>
+
+    <h2>Modelling Marangoni</h2>
+    <p>
+      Add a force term proportional to the negative gradient of the
+      surface tension <em>σ</em>:
+    </p>
+    <div class="formula">
+      F<sub>Marangoni</sub> = ∇σ&nbsp;&nbsp;at the surface
+    </div>
+    <p>
+      For a watercolour sim we treat <em>σ</em> as a function of pigment
+      concentration <em>c</em> — higher <em>c</em>, lower <em>σ</em>.
+      Then <code>∇σ ∝ −∇c</code>, and the Marangoni force points from
+      low-concentration cells (wet interior) toward high-concentration
+      cells (drying edge). Pigment carried along that flow piles up at
+      the perimeter — the coffee-ring effect.
+    </p>
+
+    <h2>The coffee-ring</h2>
+    <p>
+      The eponymous effect (Deegan et al. 1997): when a coffee drop dries
+      on a flat surface, it leaves a ring of dark pigment along the
+      perimeter rather than a uniform stain. Watercolour halos are the
+      same physics. Once you add the Marangoni term, the simulation
+      reproduces it without any extra hand-tuned parameters.
+    </p>
+
+    <h2>Where it lives in the pipeline</h2>
+    <p>
+      In the WGSL shallow-water shader, after the gravity + ∇H force
+      and before viscosity damping:
+    </p>
+    <div class="formula">
+      let dC = (concentration_neighbours minus self) * 0.5;<br>
+      v_new += marangoni_strength * dC * dt;
+    </div>
+    <p>
+      <code>marangoni_strength</code> is exposed as a slider so the user
+      can A/B with the foundational halo trick.
+    </p>
+
+    <div class="callout">
+      <span class="label">why this is the "right" edge model</span>
+      Foundational chapter 09 added an outward velocity <em>regardless</em>
+      of pigment concentration. That looks like edge darkening, but it
+      can't reproduce the dependence on pigment density (more concentrated
+      paint → stronger ring), nor the coffee-ring profile (peak right
+      at the perimeter, not a soft halo). The Marangoni term gives both
+      for free.
+    </div>
+  </main>
+</div>
+
+<script>
+  PS.sidebar.inject('a10');
+  PS.sidebar.installChapterNav('a10');
+  PS.advanced.selectBackend().then(function (info) {
+    PS.advanced.banner(document.getElementById('capsBanner'), info);
+  });
+</script>
+</body>
+</html>

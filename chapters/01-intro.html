@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>01 · Intro &amp; canvas — paint-sim</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../css/site.css">
+<link rel="stylesheet" href="../css/demo.css">
+
+<!--
+  Loading order matters because there are no ES modules. core.js first, then
+  everything else. Pages may load only the modules they need; this chapter
+  needs core, controls, source_view, sidebar.
+-->
+<script src="../lib/core.js"></script>
+<script src="../lib/controls.js"></script>
+<script src="../lib/source_view.js"></script>
+<script src="../lib/sidebar.js"></script>
+</head>
+<body>
+<div class="page">
+  <aside id="sidebar"></aside>
+
+  <main class="content">
+    <h1>Intro &amp; canvas</h1>
+    <p class="subtitle">Chapter 01 · Foundations</p>
+
+    <p>
+      Welcome. Over the next twelve chapters you'll build a digital
+      watercolour simulator from scratch. By chapter twelve you'll have a
+      working app that lets you paint with realistic mixing, wet-on-wet
+      bleeding, dry-edge halos, and granulating pigments — all written in
+      plain JavaScript that runs by double-clicking an HTML file.
+    </p>
+
+    <p>
+      Before any of that we need a canvas, a render loop, and a way to
+      watch the user's mouse. That's what this chapter is. It is mostly
+      setup, but everything that follows depends on these primitives.
+    </p>
+
+    <h2>The render loop</h2>
+    <p>
+      <code>requestAnimationFrame</code> is the browser's "tell me when
+      it's time to paint the next frame." We wrap it in a tiny helper,
+      <code>PS.raf</code>, that hands you the elapsed seconds since the
+      last frame (the simulation timestep, usually around <code>1/60</code>).
+    </p>
+
+    <h2>The demo</h2>
+    <p>
+      Below is a working canvas. Move your pointer over it to draw a soft
+      stroke. The slider lets you change the brush radius. Open the source
+      panel to see exactly what's running — that's the actual code, not a
+      copy.
+    </p>
+
+    <div class="demo">
+      <div class="demo-stage">
+        <canvas id="c" width="384" height="240"></canvas>
+        <div class="demo-controls" id="ctrls"></div>
+      </div>
+      <div class="demo-source-panel" id="src"></div>
+    </div>
+
+    <!--
+      The actual demo. type="text/plain" prevents the browser from running
+      this automatically; source_view.js reads the textContent, displays it
+      in the panel, then compiles + runs it via new Function. The displayed
+      and executing source can never disagree because they are the same
+      string.
+    -->
+    <script type="text/plain" id="demo-01">
+      // ctx is provided by source_view.mount with these fields:
+      //   ctx.canvas      -- the <canvas> element
+      //   ctx.controlsEl  -- the .demo-controls div
+      //   ctx.PS          -- the shared library namespace
+      const c = ctx.canvas;
+      const cx = c.getContext('2d');
+
+      // Brush state. We keep it in module-local closures, not on `c`, so the
+      // demo doesn't leak globals.
+      let radius = 14;
+      let drawing = false;
+      let last = null;
+
+      // A single slider in the right-hand controls column.
+      ctx.PS.controls.slider(ctx.controlsEl, {
+        label: 'brush radius',
+        min: 2, max: 36, step: 1, value: radius,
+        format: function (v) { return v.toFixed(0) + ' px'; },
+        onChange: function (v) { radius = v; }
+      });
+
+      ctx.PS.controls.button(ctx.controlsEl, {
+        label: 'clear', primary: true,
+        onClick: function () { cx.fillStyle = '#fff'; cx.fillRect(0, 0, c.width, c.height); }
+      });
+
+      // Initial paper colour.
+      cx.fillStyle = '#fff';
+      cx.fillRect(0, 0, c.width, c.height);
+
+      // Convert pointer events to canvas-local coordinates. devicePixelRatio
+      // is irrelevant here because the canvas backing buffer is set in HTML
+      // and we let the browser scale to display size.
+      function eventXY(e) {
+        const rect = c.getBoundingClientRect();
+        const sx = c.width / rect.width;
+        const sy = c.height / rect.height;
+        return { x: (e.clientX - rect.left) * sx, y: (e.clientY - rect.top) * sy };
+      }
+
+      // Draw a soft circle with multi-pass alpha so the edge feels gentle.
+      // We'll replace this primitive in chapter 05 with a proper brush stamp
+      // that writes into a Float32Array deposit field.
+      function stamp(x, y) {
+        const grd = cx.createRadialGradient(x, y, 0, x, y, radius);
+        grd.addColorStop(0,    'rgba(43, 108, 176, 0.45)');
+        grd.addColorStop(0.6,  'rgba(43, 108, 176, 0.18)');
+        grd.addColorStop(1,    'rgba(43, 108, 176, 0)');
+        cx.fillStyle = grd;
+        cx.beginPath();
+        cx.arc(x, y, radius, 0, Math.PI * 2);
+        cx.fill();
+      }
+
+      function drawSegment(a, b) {
+        // Walk the segment in radius/4 increments so fast strokes don't
+        // leave gaps. Same idea as PS.brush.stroke, just in the canvas
+        // primitive form here.
+        const dx = b.x - a.x, dy = b.y - a.y;
+        const seg = Math.hypot(dx, dy);
+        const step = Math.max(1, radius * 0.25);
+        const n = Math.max(1, Math.ceil(seg / step));
+        for (let i = 1; i <= n; i++) {
+          const t = i / n;
+          stamp(a.x + dx * t, a.y + dy * t);
+        }
+      }
+
+      c.addEventListener('pointerdown', function (e) {
+        c.setPointerCapture(e.pointerId);
+        drawing = true;
+        last = eventXY(e);
+        stamp(last.x, last.y);
+      });
+      c.addEventListener('pointermove', function (e) {
+        if (!drawing) return;
+        const cur = eventXY(e);
+        drawSegment(last, cur);
+        last = cur;
+      });
+      c.addEventListener('pointerup', function () { drawing = false; last = null; });
+      c.addEventListener('pointercancel', function () { drawing = false; last = null; });
+
+      // We don't actually need a render loop for this primitive demo (we
+      // draw on pointer events). The render loop becomes useful in chapter
+      // 05 where the simulation evolves frame-by-frame even with no input.
+    </script>
+
+    <h2>What just happened</h2>
+    <ul>
+      <li>The canvas has a fixed backing size (<code>384 &times; 240</code>) and the browser scales it to fit. We use this pattern throughout because the simulation grid is even smaller than the display.</li>
+      <li>The "brush" is a radial gradient drawn at the cursor position. By chapter 05 we'll replace this with a proper deposition into a <code>Float32Array</code> field that the watercolour solver reads.</li>
+      <li>All state lives inside the demo's closure. The page has nothing on <code>window</code> except the shared <code>PS</code> namespace.</li>
+    </ul>
+
+    <div class="callout">
+      <span class="label">try it</span>
+      Open the source panel below the demo. Change the colour string in
+      <code>stamp()</code> from <code>43, 108, 176</code> to something else
+      and refresh — the displayed source updates, and the demo runs the
+      change. This is the inert <code>&lt;script type="text/plain"&gt;</code>
+      pattern in action: one source of truth.
+    </div>
+
+    <h2>What's next</h2>
+    <p>
+      Chapter 02 looks at colour mixing on a screen — why
+      <code>(R+R')/2</code> isn't quite what your monitor wants, and what
+      "linear-light space" really means.
+    </p>
+  </main>
+</div>
+
+<script>
+  // Mount the demo. Sidebar first so it's visible even if the demo crashes.
+  PS.sidebar.inject('01');
+  PS.sidebar.installChapterNav('01');
+  PS.sourceView.mount({
+    scriptId: 'demo-01',
+    panelEl: document.getElementById('src'),
+    ctx: {
+      canvas: document.getElementById('c'),
+      controlsEl: document.getElementById('ctrls'),
+      PS: window.PS
+    }
+  });
+</script>
+</body>
+</html>

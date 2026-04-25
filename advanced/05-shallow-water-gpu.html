@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>A·05 · Shallow water (GPU) — paint-sim</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../css/site.css">
+
+<script src="../lib/core.js"></script>
+<script src="../lib/sidebar.js"></script>
+<script src="../lib/advanced/caps.js"></script>
+</head>
+<body>
+<div class="page">
+  <aside id="sidebar"></aside>
+
+  <main class="content">
+    <h1>Shallow water (GPU)</h1>
+    <p class="subtitle">Advanced 05 · Curtis-style sim at 1024² on the GPU</p>
+
+    <div id="capsBanner"></div>
+
+    <p>
+      The advanced version of foundational chapter 08. Same equations,
+      but everything runs in compute shaders, the resolution can climb
+      to 1024², and we add proper boundary handling for paper edges and
+      paper-mounted obstacles (e.g., masking-fluid resists).
+    </p>
+
+    <h2>The shallow-water equations (height-velocity form)</h2>
+    <div class="formula">
+      ∂H/∂t + ∇·(H·u) = 0&nbsp;&nbsp;&nbsp;(continuity, mass conservation)<br>
+      ∂u/∂t + (u·∇)u = −g·∇H + g·tilt − ν·u + …
+    </div>
+    <p>
+      We discretise with a five-point Laplacian, advect via semi-Lagrangian
+      back-trace, and apply forces explicitly. Where this differs from
+      foundational <code>fluid.js</code>:
+    </p>
+    <ul>
+      <li><strong>Resolution.</strong> The CPU sim runs comfortably at 256². The GPU version targets 1024² (4× higher per axis = 16× more cells); that resolution shows the fine-scale capillary feathering correctly.</li>
+      <li><strong>Boundary conditions.</strong> Cells flagged as "non-paper" (e.g., off the page, or under a masking-fluid resist) are treated as no-slip walls. The shader reads a one-channel <code>uMask</code> texture to know.</li>
+      <li><strong>Pressure projection (optional).</strong> Toggleable. With it the sim is incompressible (Stam-style); without it it's the foundational explicit form. Useful to A/B the difference at high resolution.</li>
+    </ul>
+
+    <h2>Compute pipeline (WGSL pseudocode)</h2>
+    <div class="formula">
+@compute @workgroup_size(8, 8)<br>
+fn step_shallow_water(@builtin(global_invocation_id) gid : vec3&lt;u32&gt;) {<br>
+&nbsp;&nbsp;let coord = vec2&lt;i32&gt;(gid.xy);<br>
+&nbsp;&nbsp;let H = textureLoad(uH, coord, 0).x;<br>
+&nbsp;&nbsp;let vel = textureLoad(uV, coord, 0).xy;<br>
+&nbsp;&nbsp;let gradH = ...; // central differences<br>
+&nbsp;&nbsp;var v_new = vel + (gravity * tilt - kp * gradH) * dt;<br>
+&nbsp;&nbsp;v_new *= max(0.0, 1.0 - viscosity * dt);<br>
+&nbsp;&nbsp;textureStore(uVwrite, coord, vec4(v_new, 0, 0));<br>
+}
+    </div>
+
+    <h2>Resolution / fps targets</h2>
+    <table style="font-size:14px;width:100%;margin:10px 0;">
+      <tr><th align="left">Backend</th><th align="left">Grid</th><th align="left">Frame budget</th></tr>
+      <tr><td>WebGPU compute</td><td>1024²</td><td>≥60 fps</td></tr>
+      <tr><td>WebGL2 fragment</td><td>512²</td><td>≥30 fps</td></tr>
+      <tr><td>CPU (foundational)</td><td>256²</td><td>≥30 fps</td></tr>
+    </table>
+
+    <h2>What this chapter would ship as a demo</h2>
+    <p>
+      The demo (left as an exercise / listed in the project plan) would
+      be a 1024² canvas with a tilt knob, a viscosity knob, and a
+      "pressure projection" toggle that A/Bs the explicit and
+      incompressible forms. The shaders live as <code>.wgsl</code>
+      strings under <code>shaders/wgsl/shallow_water.wgsl</code> with a
+      paired <code>.js</code> that assigns the source to
+      <code>window.PS_SHADER.shallow_water</code> for the
+      <code>file://</code>-friendly load.
+    </p>
+
+    <div class="callout">
+      <span class="label">read together with</span>
+      Foundational chapter 08 (the CPU original) and advanced chapter 04
+      (the pressure-projection step). The GPU port is just those two
+      stitched together with WGSL kernels.
+    </div>
+  </main>
+</div>
+
+<script>
+  PS.sidebar.inject('a05');
+  PS.sidebar.installChapterNav('a05');
+  PS.advanced.selectBackend().then(function (info) {
+    PS.advanced.banner(document.getElementById('capsBanner'), info);
+  });
+</script>
+</body>
+</html>

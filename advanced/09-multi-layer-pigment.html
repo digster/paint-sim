@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>A·09 · Multi-layer pigment — paint-sim</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../css/site.css">
+
+<script src="../lib/core.js"></script>
+<script src="../lib/sidebar.js"></script>
+<script src="../lib/advanced/caps.js"></script>
+</head>
+<body>
+<div class="page">
+  <aside id="sidebar"></aside>
+
+  <main class="content">
+    <h1>Multi-layer pigment</h1>
+    <p class="subtitle">Advanced 09 · Glaze stacks, lifting, granulation as 3D height</p>
+
+    <div id="capsBanner"></div>
+
+    <p>
+      In the foundational track each pigment kept a single
+      <code>(suspended, deposited)</code> pair, and the renderer
+      composited them in palette order. That works visually but isn't
+      how real glazing — "layered transparent washes" — actually
+      behaves. In real life, an underlying dry layer affects the new
+      wet layer in ways that depend on the order they were applied,
+      because the new wet wash can re-lift dried pigment from below.
+    </p>
+
+    <h2>Per-cell layer stack</h2>
+    <p>
+      Replace <em>per-pigment fields over the whole grid</em> with
+      <em>per-cell stacks of layer entries</em>. Each entry is
+      <code>{pigmentIndex, mass}</code>; the stack length is bounded
+      (e.g., 8 layers/cell) so storage is fixed. The renderer
+      composites the stack from bottom to top using spectral KM.
+    </p>
+    <div class="formula">
+      cell.stack = [<br>
+      &nbsp;&nbsp;{pigment: 4, mass: 0.6},&nbsp;&nbsp; // first wash<br>
+      &nbsp;&nbsp;{pigment: 2, mass: 0.3},&nbsp;&nbsp; // glaze on top<br>
+      &nbsp;&nbsp;...<br>
+      ]
+    </div>
+
+    <h2>Lifting works on the top layer first</h2>
+    <p>
+      When fresh water arrives, the lifting step pulls mass from the top
+      of the stack proportionally — older, deeper layers are protected
+      somewhat. The chapter-12 paint app's "lifting brush" exposes this
+      directly.
+    </p>
+
+    <h2>Granulation as a 3D height field</h2>
+    <p>
+      Foundational granulation biased deposition by paper height — a
+      scalar. The advanced version maintains a separate "deposit height"
+      field per cell that grows as more pigment settles. Heavily
+      granulating pigments (Burnt Sienna, Ultramarine) drop their first
+      mass into paper valleys; subsequent mass piles on the existing
+      grains. The deposit-height field then participates in the next
+      flow update — paint can flow <em>around</em> a stubborn raised
+      grain.
+    </p>
+
+    <h2>Storage layout (WebGPU)</h2>
+    <ul>
+      <li>One <code>storage_buffer</code> of <code>cell_count * MAX_LAYERS * 2</code> floats: pigment index + mass per slot.</li>
+      <li>One <code>storage_texture</code> for the deposit-height field (R32F).</li>
+      <li>The compositor pass loops the stack per pixel; <code>MAX_LAYERS</code> = 8 keeps the cost bounded.</li>
+    </ul>
+  </main>
+</div>
+
+<script>
+  PS.sidebar.inject('a09');
+  PS.sidebar.installChapterNav('a09');
+  PS.advanced.selectBackend().then(function (info) {
+    PS.advanced.banner(document.getElementById('capsBanner'), info);
+  });
+</script>
+</body>
+</html>

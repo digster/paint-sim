@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>A·06 · SPH water — paint-sim</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../css/site.css">
+
+<script src="../lib/core.js"></script>
+<script src="../lib/sidebar.js"></script>
+<script src="../lib/advanced/caps.js"></script>
+</head>
+<body>
+<div class="page">
+  <aside id="sidebar"></aside>
+
+  <main class="content">
+    <h1>SPH water</h1>
+    <p class="subtitle">Advanced 06 · Smoothed Particle Hydrodynamics for free-surface droplets</p>
+
+    <div id="capsBanner"></div>
+
+    <p>
+      Stam's grid-based fluids are great for thin films, but free-surface
+      shapes (a droplet rolling off the page; a single fat drop wobbling
+      and snapping back) are awkward on a regular grid. SPH represents
+      the fluid as a swarm of particles whose mutual interactions
+      <em>are</em> the dynamics.
+    </p>
+
+    <h2>The kernel-summation idea</h2>
+    <p>
+      Each particle <em>i</em> has position <code>r<sub>i</sub></code>,
+      velocity <code>v<sub>i</sub></code>, and mass <code>m</code>.
+      Density at <em>i</em> is the sum of contributions from neighbours
+      within the kernel radius <em>h</em>:
+    </p>
+    <div class="formula">
+      ρ<sub>i</sub> = Σ<sub>j</sub> m · W(|r<sub>i</sub> − r<sub>j</sub>|, h)
+    </div>
+    <p>
+      Pressure forces, viscosity forces, and external forces (gravity,
+      surface tension) follow from gradients of this density field. The
+      classic kernel choices are Müller (2003): a poly6 kernel for
+      density, a spiky kernel for pressure gradients, and a viscosity
+      kernel.
+    </p>
+
+    <h2>Why bring SPH into a watercolour sim?</h2>
+    <ul>
+      <li>For raw <em>droplet</em> behaviour at the centre of the page (think: a blob of paint that hasn't yet been absorbed by the paper). The drop's free surface, oscillation, and break-up are essentially exact in SPH.</li>
+      <li>For the moment a brush touches paper before the paint has spread. The "loaded brush head" is a finite blob with momentum.</li>
+    </ul>
+
+    <h2>The compute pipeline</h2>
+    <ol>
+      <li><strong>Spatial hash</strong> bucket particles by cell (cell size = <em>h</em>). Compute pass.</li>
+      <li><strong>Density</strong> pass: each particle reads its bucket + 8 neighbours, sums kernel contributions.</li>
+      <li><strong>Force</strong> pass: pressure (from density gradient), viscosity, gravity, surface tension.</li>
+      <li><strong>Integrate</strong> with leapfrog: v<sub>n+½</sub>, x<sub>n+1</sub>, v<sub>n+1</sub>.</li>
+      <li><strong>Render</strong> via screen-space metaballs (Müller 2003) or a simple particle splat.</li>
+    </ol>
+
+    <h2>Where this lands in the architecture</h2>
+    <p>
+      The CPU reference lives in <code>lib/advanced/sph.js</code> (planned).
+      The GPU pipeline uses WebGPU storage buffers for particle state
+      and indirect dispatch for the per-bucket density + force kernels.
+      Coupling to the watercolour sim happens at the brush stamp: when
+      a stroke touches the page, we sample the SPH droplet's mass and
+      velocity into the grid <code>water</code> and <code>(u,v)</code>
+      fields, then evolve the grid for the rest of the frame.
+    </p>
+
+    <div class="callout">
+      <span class="label">when not to use SPH</span>
+      For thin films (most of a watercolour painting!) SPH is overkill —
+      grid methods give the same result with simpler code. SPH earns its
+      keep at the <em>brush-tip</em> where droplet behaviour matters.
+    </div>
+  </main>
+</div>
+
+<script>
+  PS.sidebar.inject('a06');
+  PS.sidebar.installChapterNav('a06');
+  PS.advanced.selectBackend().then(function (info) {
+    PS.advanced.banner(document.getElementById('capsBanner'), info);
+  });
+</script>
+</body>
+</html>
