@@ -16,7 +16,7 @@ test('runtime behaviour', { skip: SKIP }, async (t) => {
   }), ms);
 
   await t.test('an untouched page sleeps, paint wakes it, scrolling away pauses it', async () => {
-    const page = await open(browser, 'chapters/06-wet-on-dry.html');
+    const page = await open(browser, 'chapters/06-wet-on-dry.html', { width: 1280, height: 500 });
     await page.locator('#c').scrollIntoViewIfNeeded();
     await page.waitForTimeout(300);
     assert.equal(await frames(page, 400), 0);
