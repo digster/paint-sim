@@ -47,16 +47,30 @@
 
     <p>
       The pigment now <em>rides</em> the flow via
-      <code>PS.pigmentLayer.advect</code> — a semi-Lagrangian back-trace
-      that's unconditionally stable for any dt.
+      <code>PS.pigmentLayer.advect</code>.
+    </p>
+
+    <h2>Two ways to move a field</h2>
+    <p>
+      Velocity moves itself by a <strong>semi-Lagrangian</strong> back-trace:
+      each cell looks upstream and copies the value it finds there. That is
+      simple and stable, but it copies. If two cells look at the same source,
+      whatever was there now exists twice.
+    </p>
+    <p>
+      That's harmless for velocity and ruinous for paint. So water and pigment
+      use the <strong>flux form</strong> in <code>PS.grid.transport</code>: for
+      every wall between two cells, work out how much crosses it, subtract that
+      from one side and add it to the other. The total can't drift, because
+      nothing is ever copied.
     </p>
 
     <div class="formula">
       u, v   ← forces(u, v, ∇H, tilt)<br>
       u, v   ← damp(u, v, viscosity)<br>
-      H      ← advect(H, u, v)<br>
+      H      ← transport(H, u, v)&nbsp;&nbsp;&nbsp;&nbsp;// conserves water<br>
       u, v   ← selfAdvect(u, v)<br>
-      susp   ← advect(susp, u, v)
+      susp   ← transport(susp, u, v) // conserves pigment
     </div>
 
     <h2>The demo</h2>
@@ -175,6 +189,9 @@
       // ----- loop ------------------------------------------------------------
       PS.raf(function (dt) {
         fps.update(dt);
+        // After a slow frame, let the sim fall behind instead of taking one
+        // huge step.
+        dt = Math.min(dt, 1 / 30);
 
         // 1. Capillary diffusion of water (spread through paper fibres).
         PS.capillary.step(state.water, waterTmp, paper.absorbency, W, H, dt, capRate);
@@ -211,7 +228,10 @@
 
         hudEl.textContent = fps.get().toFixed(0) + ' fps · tilt ('
           + tiltX.toFixed(2) + ', ' + tiltY.toFixed(2) + ')';
-      });
+
+        // Dry and settled: nothing will change until you touch the demo.
+        return PS.grid.anyAbove(state.water, 0) || (settlingRate > 0 && PS.grid.anyAbove(suspended, 0));
+      }, c);
     </script>
 
     <h2>Things to notice</h2>

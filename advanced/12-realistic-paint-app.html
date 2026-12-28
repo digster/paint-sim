@@ -43,7 +43,7 @@
       chapter 12:
     </p>
     <ul>
-      <li><strong>Incompressible fluid</strong>: Stam Stable Fluids with Jacobi pressure projection (advanced 04). Velocity is divergence-free at every step. No more vanishing or accumulating water.</li>
+      <li><strong>Incompressible fluid</strong>: Stam's Stable Fluids with a pressure projection (advanced 04). The wet area is the fluid and dry paper is open air, so a puddle slides downhill as one body. Water and pigment move in conservative form: only evaporation removes water.</li>
       <li><strong>Spectral K-M render</strong>: every pixel composites pigment via 31-band Kubelka-Munk, integrated against CIE 1931 + D65, and tonemapped to sRGB (advanced 02, 03, 11). Mixes look like real paint.</li>
     </ul>
     <p>
@@ -89,11 +89,12 @@
         capRate: 1.8,
         evapRate: 0.07,
         settlingRate: 0.9,
+        liftRate: 0.3,
         edgeStrength: 4.5,
         granulationMul: 1.0,
         tiltX: 0,
         tiltY: 0,
-        jacobiIters: 24,
+        pressureIters: 24,
         tonemap: 'reinhard',         // 'linear' | 'reinhard' | 'aces'
         paused: false
       };
@@ -177,9 +178,9 @@
         onChange: function (v) { app.viscosity = v; }
       });
       PS.controls.slider(ctx.controlsEl, {
-        label: 'Jacobi iters', min: 0, max: 60, step: 1, value: app.jacobiIters,
+        label: 'pressure sweeps', min: 0, max: 60, step: 1, value: app.pressureIters,
         format: function (v) { return v.toFixed(0); },
-        onChange: function (v) { app.jacobiIters = v | 0; }
+        onChange: function (v) { app.pressureIters = v | 0; }
       });
       PS.controls.slider(ctx.controlsEl, {
         label: 'capillary', min: 0, max: 8, step: 0.1, value: app.capRate,
@@ -192,6 +193,10 @@
       PS.controls.slider(ctx.controlsEl, {
         label: 'settling', min: 0, max: 3, step: 0.02, value: app.settlingRate,
         onChange: function (v) { app.settlingRate = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'lifting', min: 0, max: 2, step: 0.05, value: app.liftRate,
+        onChange: function (v) { app.liftRate = v; }
       });
       PS.controls.slider(ctx.controlsEl, {
         label: 'edge migration', min: 0, max: 12, step: 0.1, value: app.edgeStrength,
@@ -385,25 +390,10 @@
         cx.drawImage(simCanvas, 0, 0, c.width, c.height);
       }
 
-      // Granulation-aware settle (per layer).
-      function settleLayer(lay, dt) {
-        const s = lay.suspended;
-        const d = lay.deposited;
-        const dens = 1.0;     // spectral palette doesn't carry density;
-                              // borrow it from the per-RGB list.
-        const gran = PS.pigments.LIST[layers.indexOf(lay)].granulation * app.granulationMul;
-        const ph = app.paper.height;
-        for (let i = 0; i < s.length; i++) {
-          const w = water[i];
-          const drive = w > 1e-3 ? 1 / (w + 0.5) : 1.5;
-          let amt = s[i] * app.settlingRate * dens * drive * dt;
-          if (amt > s[i]) amt = s[i];
-          if (amt < 0) amt = 0;
-          const bias = 1 + (0.5 - ph[i]) * 2.0 * gran;
-          const take = Math.min(s[i], amt * bias);
-          s[i] -= take;
-          d[i] += take;
-        }
+      // A layer needs simulating only while some of its pigment is moving or
+      // could be lifted.
+      function hasPigment(lay) {
+        return PS.grid.anyAbove(lay.suspended, 0) || PS.grid.anyAbove(lay.deposited, 0);
       }
 
       // ---- main loop -------------------------------------------------------
@@ -421,8 +411,9 @@
           //    velocity.
           PS.stam.step(stam, {
             dt: sdt,
-            iters: app.jacobiIters,
+            iters: app.pressureIters,
             viscosity: app.viscosity,
+            wet: water,                 // dry paper is open air, not fluid
             addForces: function (st, dt2) {
               const ax = 9.8 * app.tiltX, ay = 9.8 * app.tiltY;
               for (let i = 0; i < st.u.length; i++) {
@@ -434,20 +425,23 @@
             }
           });
 
-          // 3. Per-layer pigment dynamics: advect, edge-migrate, settle.
+          // 3. The flow carries the water film itself...
+          PS.grid.transport(water, waterTmp, stam.u, stam.v, sdt, W, H);
+          water.set(waterTmp);
+
+          // 4. ...and each pigment in it. Density and granulation live in the
+          //    per-RGB palette, which lists the same pigments in the same order.
           for (let l = 0; l < layers.length; l++) {
-            const lay = layers[l];
-            // Skip empty layers.
-            let active = false;
-            for (let i = 0; i < lay.suspended.length; i++) {
-              if (lay.suspended[i] > 1e-5 || lay.deposited[i] > 1e-5) { active = true; break; }
-            }
-            if (!active) continue;
+            const lay = layers[l], info = PS.pigments.LIST[l];
+            if (!hasPigment(lay)) continue;
             PS.pigmentLayer.advect(lay.suspended, suspTmp, stam.u, stam.v, sdt, W, H);
             lay.suspended.set(suspTmp);
             PS.pigmentLayer.edgeMigrate(lay.suspended, suspTmp, water, sdt, app.edgeStrength, W, H);
             lay.suspended.set(suspTmp);
-            settleLayer(lay, sdt);
+            PS.pigmentLayer.lift(lay.suspended, lay.deposited, water, sdt, app.liftRate);
+            PS.pigmentLayer.settle(lay.suspended, lay.deposited, water, sdt,
+              app.settlingRate, info.density,
+              app.paper.height, info.granulation * app.granulationMul);
           }
 
           PS.capillary.evaporate(water, sdt, app.evapRate);
@@ -455,14 +449,19 @@
 
         renderComposite();
         hudEl.textContent = fps.get().toFixed(0) + ' fps · spectral · ' + app.tonemap;
-      });
+
+        // Sleep while paused, or once everything is dry and settled.
+        if (app.paused) return false;
+        return PS.grid.anyAbove(water, 0) || (app.settlingRate > 0
+          && layers.some(function (lay) { return PS.grid.anyAbove(lay.suspended, 0); }));
+      }, c);
     </script>
 
     <h2>What this proves</h2>
     <ul>
       <li>The advanced pipeline is the foundational pipeline with two surgical replacements: <code>PS.fluid.step</code> → <code>PS.stam.step</code> and the per-RGB composite → <code>PS.spectralKm.compositeOver</code>. Same chapter-scaffolding, dramatically more honest physics and colour.</li>
       <li>Compare a Hansa Yellow + Phthalo Blue mix here vs. foundational chapter 12. In the foundational app you'd struggle to make a vivid green; here the green emerges naturally as the two pigments diffuse into each other.</li>
-      <li>Crank tilt to <code>(0, 0.15)</code> with low viscosity. The drips look right — water doesn't accidentally appear or vanish. With Jacobi iters set to 0, the projection is disabled and you'll see compressibility artifacts (water mass changing visibly over a long stroke).</li>
+      <li>Crank tilt Y to <code>0.15</code> with low viscosity and paint a wide wash: it runs down the page and leaves a stain behind. Set pressure sweeps to 0 to switch the projection off and compare.</li>
     </ul>
 
     <div class="callout">

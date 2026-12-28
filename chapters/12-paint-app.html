@@ -80,6 +80,7 @@
         capRate: 2.0,
         evapRate: 0.08,
         settlingRate: 0.9,
+        liftRate: 0.3,                     // how readily water loosens dried paint
         edgeStrength: 4.0,
         granulationMul: 1.0,
         tiltX: 0,
@@ -218,6 +219,10 @@
         onChange: function (v) { app.settlingRate = v; }
       });
       PS.controls.slider(ctx.controlsEl, {
+        label: 'lifting', min: 0, max: 2, step: 0.05, value: app.liftRate,
+        onChange: function (v) { app.liftRate = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
         label: 'edge migration', min: 0, max: 12, step: 0.1, value: app.edgeStrength,
         onChange: function (v) { app.edgeStrength = v; }
       });
@@ -276,25 +281,10 @@
       });
 
       // ------- main loop -----------------------------------------------------
-      // Granulation-aware settle (same as chapter 09, applied per pigment).
-      function settleLayer(layer, dt) {
-        const suspended = layer.suspended;
-        const deposited = layer.deposited;
-        const water = state.water;
-        const dens = layer.pigment.density;
-        const gran = layer.pigment.granulation * app.granulationMul;
-        const paperH = app.paper.height;
-        for (let i = 0; i < suspended.length; i++) {
-          const w = water[i];
-          const drive = w > 1e-3 ? 1 / (w + 0.5) : 1.5;
-          let amt = suspended[i] * app.settlingRate * dens * drive * dt;
-          if (amt > suspended[i]) amt = suspended[i];
-          if (amt < 0) amt = 0;
-          const bias = 1 + (0.5 - paperH[i]) * 2.0 * gran;
-          const take = Math.min(suspended[i], amt * bias);
-          suspended[i] -= take;
-          deposited[i] += take;
-        }
+      // A layer needs simulating only while some of its pigment is moving or
+      // could be lifted.
+      function hasPigment(lay) {
+        return PS.grid.anyAbove(lay.suspended, 0) || PS.grid.anyAbove(lay.deposited, 0);
       }
 
       PS.raf(function (dt) {
@@ -312,21 +302,18 @@
             tiltX: app.tiltX, tiltY: app.tiltY, gravity: 9.8
           });
 
-          // For each layer: advect, edge-migrate, settle.
+          // For each pigment on the page: advect, edge-migrate, lift, settle.
           for (let l = 0; l < layers.length; l++) {
             const lay = layers[l];
-            // Skip layers with negligible mass to save work on the common
-            // case where only one or two pigments are in play.
-            let active = false;
-            for (let i = 0; i < lay.suspended.length; i++) {
-              if (lay.suspended[i] > 1e-5 || lay.deposited[i] > 1e-5) { active = true; break; }
-            }
-            if (!active) continue;
+            if (!hasPigment(lay)) continue;
             PS.pigmentLayer.advect(lay.suspended, suspTmp, state.u, state.v, sdt, SIM_W, SIM_H);
             lay.suspended.set(suspTmp);
             PS.pigmentLayer.edgeMigrate(lay.suspended, suspTmp, state.water, sdt, app.edgeStrength, SIM_W, SIM_H);
             lay.suspended.set(suspTmp);
-            settleLayer(lay, sdt);
+            PS.pigmentLayer.lift(lay.suspended, lay.deposited, state.water, sdt, app.liftRate);
+            PS.pigmentLayer.settle(lay.suspended, lay.deposited, state.water, sdt,
+              app.settlingRate, lay.pigment.density,
+              app.paper.height, lay.pigment.granulation * app.granulationMul);
           }
 
           PS.capillary.evaporate(state.water, sdt, app.evapRate);
@@ -347,7 +334,12 @@
         hudEl.textContent = fps.get().toFixed(0) + ' fps · '
           + PS.pigments.LIST[app.pigmentIdx].name
           + (app.paused ? ' · paused' : '');
-      });
+
+        // Sleep while paused, or once everything is dry and settled.
+        if (app.paused) return false;
+        return PS.grid.anyAbove(state.water, 0) || (app.settlingRate > 0
+          && layers.some(function (lay) { return PS.grid.anyAbove(lay.suspended, 0); }));
+      }, c);
     </script>
 
     <h2>What this proves</h2>
@@ -359,11 +351,11 @@
 
     <div class="callout">
       <span class="label">where to go from here</span>
-      Open the source for the <code>settleLayer</code> function. That's the
-      single point where each chapter's tweak (granulation bias) gets
-      applied per layer. Add your own — for example, a per-pigment
-      "staining" coefficient that makes some pigments resist lifting more
-      strongly. The lib is small enough to extend in an afternoon.
+      Look at the per-pigment block in the main loop. That's the single
+      point where each chapter's effect gets applied. Add your own — for
+      example, a per-pigment "staining" coefficient that scales
+      <code>liftRate</code>, so some pigments resist lifting more strongly.
+      The lib is small enough to extend in an afternoon.
     </div>
 
     <h2>What's next</h2>

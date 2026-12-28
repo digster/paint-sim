@@ -40,11 +40,13 @@
     </p>
 
     <p>
-      There is no new code in this chapter. The phenomenon is emergent from
-      what we already have. Specifically:
+      Almost nothing new is needed. We switch on one operation we haven't used
+      yet, <code>PS.pigmentLayer.lift()</code>, the reverse of
+      <code>settle()</code>: water loosens pigment that had already settled.
+      The rest is emergent from what we already have:
     </p>
     <ol>
-      <li>Fresh water lands on a drying patch with pigment still suspended.</li>
+      <li>Fresh water lands on a drying patch and lifts some of the settled pigment back into suspension.</li>
       <li>Capillary diffusion spreads the fresh water outward.</li>
       <li>That outward flow carries pigment <em>away from the drop</em> toward the existing damp boundary.</li>
       <li>The existing boundary dries first, concentrating the pushed pigment there — a dark bloom ring.</li>
@@ -52,7 +54,7 @@
     </ol>
 
     <p>
-      The demo is the chapter-09 pipeline with one addition: a <strong>water-only brush</strong>, so you can drop pure water onto a drying stroke.
+      The demo is the chapter-09 pipeline plus lifting and a <strong>water-only brush</strong>, so you can drop pure water onto a drying stroke. Set lifting to 0 and there is no bloom at all: the clean drop has nothing to move.
     </p>
 
     <div class="demo">
@@ -74,6 +76,7 @@
       let brushRadius = 11;
       let evapRate = 0.08;
       let settlingRate = 0.7;
+      let liftRate = 0.6;        // how readily fresh water loosens settled pigment
       let edgeStrength = 4.5;
       let capRate = 3.0;
       let viscosity = 0.5;
@@ -127,6 +130,10 @@
         label: 'capillary rate', min: 0, max: 8, step: 0.1, value: capRate,
         onChange: function (v) { capRate = v; }
       });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'lifting', min: 0, max: 2, step: 0.05, value: liftRate,
+        onChange: function (v) { liftRate = v; }
+      });
       const lbl = document.createElement('div');
       lbl.style.fontWeight = '600'; lbl.style.margin = '10px 0 4px 0';
       lbl.textContent = 'pigment';
@@ -164,6 +171,9 @@
 
       // ----- loop ------------------------------------------------------------
       PS.raf(function (dt) {
+        // After a slow frame, let the sim fall behind instead of taking one
+        // huge step.
+        dt = Math.min(dt, 1 / 30);
         PS.capillary.step(state.water, waterTmp, paper.absorbency, W, H, dt, capRate);
         state.water.set(waterTmp);
         PS.fluid.step(state, { dt: dt, viscosity: viscosity });
@@ -171,6 +181,8 @@
         suspended.set(suspTmp);
         PS.pigmentLayer.edgeMigrate(suspended, suspTmp, state.water, dt, edgeStrength, W, H);
         suspended.set(suspTmp);
+        // New in this chapter: water loosens pigment that had already settled.
+        PS.pigmentLayer.lift(suspended, deposited, state.water, dt, liftRate);
         PS.pigmentLayer.settle(suspended, deposited, state.water, dt,
           settlingRate, PS.pigments.LIST[pigIdx].density);
         PS.capillary.evaporate(state.water, dt, evapRate);
@@ -187,7 +199,10 @@
         cx.imageSmoothingEnabled = false;
         cx.clearRect(0, 0, c.width, c.height);
         cx.drawImage(simCanvas, 0, 0, c.width, c.height);
-      });
+
+        // Dry and settled: nothing will change until you touch the demo.
+        return PS.grid.anyAbove(state.water, 0) || (settlingRate > 0 && PS.grid.anyAbove(suspended, 0));
+      }, c);
     </script>
 
     <h2>How to see it</h2>

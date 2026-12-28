@@ -48,9 +48,11 @@
       halo around every stroke.
     </p>
     <p>
-      We approximate this with an <em>outward velocity</em> proportional
-      to the negative gradient of the water field — pigment drifts from
-      wet cells toward dryer ones. The helper is
+      We approximate this by pushing pigment <em>down the slope of the water
+      surface</em>, from deep cells toward shallow ones. Two details turn that
+      push into a rim. It is a flux through cell walls, so pigment that reaches
+      the edge has really left the middle. And pigment cannot cross into a dry
+      cell, so it piles up just inside the waterline. The helper is
       <code>PS.pigmentLayer.edgeMigrate()</code>.
     </p>
 
@@ -58,14 +60,14 @@
     <p>
       Heavy pigment particles sink into the micro-valleys of rough paper
       as the water dries, producing a speckled texture. We model this by
-      biasing the settling step: <em>deposited</em> pigment in a cell is
-      multiplied by <code>1 − 0.5·(paperHeight − 0.5)·granulation</code>
-      — valleys accumulate more, peaks less.
+      biasing the settling step: the amount that settles in a cell is
+      multiplied by <code>max(0, 1 + 2·(0.5 − paperHeight)·granulation)</code>
+      — valleys collect more, peaks less, and never less than nothing.
     </p>
 
     <div class="formula">
       edgeMigrate(suspended, suspNext, water, dt, strength)<br>
-      settle(..., granulationBias = paper.height · pigment.granulation)
+      settle(suspended, deposited, water, dt, rate, density, paper.height, granulation)
     </div>
 
     <div class="demo">
@@ -165,27 +167,6 @@
         }
       });
 
-      // Granulation-aware settle. We extend the library's settle() by
-      // multiplying the deposition amount by a paper-height bias so that
-      // valleys accumulate more deposited mass than peaks.
-      function settleWithGranulation(suspended, deposited, water, dt, rate, density, granulation, paperH) {
-        for (let i = 0; i < suspended.length; i++) {
-          const w = water[i];
-          const drive = w > 1e-3 ? 1 / (w + 0.5) : 1.5;
-          let amt = suspended[i] * rate * density * drive * dt;
-          if (amt > suspended[i]) amt = suspended[i];
-          if (amt < 0) amt = 0;
-          // Valleys (low paperH) get more; peaks get less. The bias is
-          // scaled by the pigment's own granulation tendency * the global
-          // multiplier so the slider actually changes something.
-          const bias = 1 + (0.5 - paperH[i]) * 2.0 * granulation;
-          const biased = amt * bias;
-          const take = biased > suspended[i] ? suspended[i] : biased;
-          suspended[i] -= take;
-          deposited[i] += take;
-        }
-      }
-
       // ----- input ----------------------------------------------------------
       const stroke = PS.brush.createStroke({ water: state.water, deposit: suspended, w: W, h: H });
       function brush() {
@@ -200,6 +181,9 @@
 
       // ----- loop -----------------------------------------------------------
       PS.raf(function (dt) {
+        // After a slow frame, let the sim fall behind instead of taking one
+        // huge step.
+        dt = Math.min(dt, 1 / 30);
         // Capillary diffusion.
         PS.capillary.step(state.water, waterTmp, paper.absorbency, W, H, dt, capRate);
         state.water.set(waterTmp);
@@ -212,11 +196,9 @@
         PS.pigmentLayer.edgeMigrate(suspended, suspTmp, state.water, dt, edgeStrength, W, H);
         suspended.set(suspTmp);
         // Settle with granulation bias.
-        settleWithGranulation(suspended, deposited, state.water, dt,
-          settlingRate,
-          PS.pigments.LIST[pigIdx].density,
-          PS.pigments.LIST[pigIdx].granulation * granulationMul,
-          paper.height);
+        const pig = PS.pigments.LIST[pigIdx];
+        PS.pigmentLayer.settle(suspended, deposited, state.water, dt,
+          settlingRate, pig.density, paper.height, pig.granulation * granulationMul);
         // Evaporate.
         PS.capillary.evaporate(state.water, dt, evapRate);
 
@@ -233,7 +215,10 @@
         cx.imageSmoothingEnabled = false;
         cx.clearRect(0, 0, c.width, c.height);
         cx.drawImage(simCanvas, 0, 0, c.width, c.height);
-      });
+
+        // Dry and settled: nothing will change until you touch the demo.
+        return PS.grid.anyAbove(state.water, 0) || (settlingRate > 0 && PS.grid.anyAbove(suspended, 0));
+      }, c);
     </script>
 
     <h2>Things to try</h2>
@@ -246,8 +231,8 @@
     <div class="callout">
       <span class="label">emergent, not authored</span>
       Neither effect is "drawn in". They are consequences of two small
-      extra rules: (a) suspended pigment moves down the gradient of the
-      water field, and (b) settled pigment is biased by paper height. The
+      extra rules: (a) suspended pigment moves down the slope of the water
+      surface but not onto dry paper, and (b) settling is biased by paper height. The
       halo and the granulation come out of those alone — no shape
       detection, no stroke tracing.
     </div>

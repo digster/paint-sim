@@ -144,6 +144,9 @@
 
       // ----- main loop -------------------------------------------------------
       PS.raf(function (dt) {
+        // After a slow frame, let the sim fall behind instead of taking one
+        // huge step.
+        dt = Math.min(dt, 1 / 30);
         // Pigment settles based on local water (the helper picks up density
         // from the pigment itself).
         PS.pigmentLayer.settle(suspended, deposited, water, dt,
@@ -165,7 +168,10 @@
         cx.imageSmoothingEnabled = false;
         cx.clearRect(0, 0, c.width, c.height);
         cx.drawImage(simCanvas, 0, 0, c.width, c.height);
-      });
+
+        // Dry and settled: nothing will change until you touch the demo.
+        return PS.grid.anyAbove(water, 0) || (settlingRate > 0 && PS.grid.anyAbove(suspended, 0));
+      }, c);
     </script>
 
     <h2>Things to try</h2>

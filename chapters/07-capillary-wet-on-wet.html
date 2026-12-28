@@ -43,6 +43,9 @@
       five-point Laplacian, weighted per-edge by the minimum of the two
       cells' absorbency. Where the paper is more absorbent, the water
       spreads faster; where it's non-absorbent, the spread is slower.
+      One extra rule covers dry paper: fibres only pass water on once they
+      hold enough of it, so a cell needs at least 0.2 units of water before it
+      can wet a dry neighbour.
     </p>
     <div class="formula">
       water<sub>next</sub>[i] = water[i] + k · Σ<sub>neighbors j</sub> min(a[i], a[j]) · (water[j] − water[i])
@@ -51,15 +54,16 @@
       Suspended pigment doesn't have its own capillary equation — it
       rides along with the water, which we'll see through the separate
       <em>pigment advect</em> step once we have velocity (chapter 08). For
-      now we also diffuse the suspended pigment with the same rule so that
-      the bleed is visible in this chapter too.
+      now we also diffuse the suspended pigment with the same rule, but only
+      between two wet cells, so that the bleed is visible in this chapter too.
     </p>
 
     <h2>The demo</h2>
     <p>
       Use the "water-only" brush to pre-wet a region of the paper. Switch
       to the pigment brush and drop paint onto the wet region. Watch it
-      bleed. Reset and try dropping pigment onto dry paper — it sits still.
+      bleed. Clear, then drop pigment onto dry paper: it spreads a little and
+      stops at a crisp edge.
     </p>
 
     <div class="demo">
@@ -156,13 +160,17 @@
 
       // ----- loop ------------------------------------------------------------
       PS.raf(function (dt) {
+        // After a slow frame, let the sim fall behind instead of taking one
+        // huge step.
+        dt = Math.min(dt, 1 / 30);
         // Capillary diffusion of water.
         PS.capillary.step(water, waterTmp, paper.absorbency, W, H, dt, capRate);
         water.set(waterTmp);
-        // Also diffuse suspended pigment with the same kernel -- this is the
-        // "pigment carried along with the water" shortcut. In chapter 08 we
-        // upgrade to proper velocity-driven advection.
-        PS.capillary.step(suspended, suspTmp, paper.absorbency, W, H, dt, capRate * 0.8);
+        // Diffuse suspended pigment with the same kernel -- this is the
+        // "pigment carried along with the water" shortcut. The last argument
+        // names the carrier: pigment only moves between two wet cells. In
+        // chapter 08 we upgrade to proper velocity-driven advection.
+        PS.capillary.step(suspended, suspTmp, paper.absorbency, W, H, dt, capRate * 0.8, water);
         suspended.set(suspTmp);
 
         // Pigment settles and water evaporates.
@@ -182,7 +190,10 @@
         cx.imageSmoothingEnabled = false;
         cx.clearRect(0, 0, c.width, c.height);
         cx.drawImage(simCanvas, 0, 0, c.width, c.height);
-      });
+
+        // Dry and settled: nothing will change until you touch the demo.
+        return PS.grid.anyAbove(water, 0) || (settlingRate > 0 && PS.grid.anyAbove(suspended, 0));
+      }, c);
     </script>
 
     <h2>The two interesting parameters</h2>
