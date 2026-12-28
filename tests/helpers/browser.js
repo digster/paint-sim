@@ -44,8 +44,11 @@ function installProbe() {
   }
   window.__probe = {
     base: null,
-    // Demos sleep when nothing changes, so fall back to a timer.
+    // Idle demos sleep, and a WebGL canvas that is not being redrawn reads back
+    // empty. An input event wakes the loop. The timer covers demos that draw
+    // without a loop at all.
     read: function (sel) {
+      document.querySelector(sel).dispatchEvent(new Event('input', { bubbles: true }));
       return new Promise(function (resolve) {
         let done = false;
         const go = function () { if (!done) { done = true; resolve(read(sel)); } };
@@ -68,6 +71,9 @@ async function open(browser, rel, viewport) {
 
 /** Remember how `sel` looks now; diff() compares against it. */
 async function mark(page, sel) {
+  // Loops pause off screen, so a canvas below the fold would read back empty.
+  await page.locator(sel).scrollIntoViewIfNeeded();
+  await page.waitForTimeout(100);
   await page.evaluate(async (s) => { window.__probe.base = await window.__probe.read(s); }, sel);
 }
 
