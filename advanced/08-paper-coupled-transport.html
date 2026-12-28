@@ -9,6 +9,7 @@
 
 <script src="../lib/core.js"></script>
 <script src="../lib/grid.js"></script>
+<script src="../lib/pointer.js"></script>
 <script src="../lib/controls.js"></script>
 <script src="../lib/source_view.js"></script>
 <script src="../lib/sidebar.js"></script>
@@ -136,21 +137,20 @@
         }
       })();
 
-      function pointerToSim(e) {
-        const r = c.getBoundingClientRect();
+      // Ink is stamped once per frame while the pointer is held, so the handlers
+      // only record where it is. Whole cells: the GPU upload needs integers.
+      function cell(pt) {
         return {
-          x: Math.max(0, Math.min(W - 1, ((e.clientX - r.left) * (W / r.width)) | 0)),
-          y: Math.max(0, Math.min(H - 1, ((e.clientY - r.top)  * (H / r.height)) | 0))
+          x: PS.clamp(pt.x | 0, 0, W - 1),
+          y: PS.clamp(pt.y | 0, 0, H - 1)
         };
       }
-      c.addEventListener('pointerdown', function (e) {
-        c.setPointerCapture(e.pointerId);
-        P.painting = true; P.paintAt = pointerToSim(e);
+      PS.pointer.attach(c, {
+        w: W, h: H,
+        down: function (pt) { P.painting = true; P.paintAt = cell(pt); },
+        move: function (pt) { P.paintAt = cell(pt); },
+        up: function () { P.painting = false; }
       });
-      c.addEventListener('pointermove', function (e) {
-        if (P.painting) P.paintAt = pointerToSim(e);
-      });
-      c.addEventListener('pointerup', function () { P.painting = false; });
 
       // ---- backend dispatch -------------------------------------------------
       PS.advanced.selectBackend().then(function (info) {
@@ -323,7 +323,7 @@
         gl.bindTexture(gl.TEXTURE_2D, null);
 
         const stepProg = PS.gl.compile(gl, PS.gl.VS, window.PS_SHADER.paper_diffuse_aniso_glsl);
-        const visProg  = PS.gl.compile(gl, PS.gl.VS, window.PS_SHADER.paper_visualize_glsl);
+        const visProg  = PS.gl.compile(gl, PS.gl.VS_DISPLAY, window.PS_SHADER.paper_visualize_glsl);
 
         function paintAt(px, py) {
           const r = 6, S = r * 2;

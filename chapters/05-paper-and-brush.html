@@ -14,6 +14,7 @@
 <script src="../lib/grid.js"></script>
 <script src="../lib/paper.js"></script>
 <script src="../lib/brush.js"></script>
+<script src="../lib/pointer.js"></script>
 <script src="../lib/render.js"></script>
 <script src="../lib/controls.js"></script>
 <script src="../lib/source_view.js"></script>
@@ -79,15 +80,12 @@
 
       // Fields:
       //   water[i]        -- water mass at cell i
-      //   deposit[i]      -- the brush writes here; every frame we fold it
-      //                      into suspended[], then zero it.
-      //   suspended[i]    -- pigment in the water layer (for the chosen pigment).
-      //   deposited[i]    -- pigment on the paper (stays put). In this
-      //                      chapter we don't separate these -- we just
-      //                      deposit straight into `deposited[]` so the
-      //                      paint is immediately visible.
+      //   suspended[i]    -- pigment floating in the water layer. Unused until
+      //                      chapter 06, but the renderer expects it.
+      //   deposited[i]    -- pigment on the paper (stays put). The brush paints
+      //                      straight into this field here, so the paint is
+      //                      immediately visible.
       const water     = PS.grid.create(W, H);
-      const deposit   = PS.grid.create(W, H);
       const suspended = PS.grid.create(W, H);
       const deposited = PS.grid.create(W, H);
 
@@ -165,54 +163,22 @@
       PS.controls.button(ctx.controlsEl, {
         label: 'clear paint', primary: true,
         onClick: function () {
-          water.fill(0); suspended.fill(0); deposited.fill(0); deposit.fill(0);
+          water.fill(0); suspended.fill(0); deposited.fill(0);
           render();
         }
       });
 
       // ----- pointer -> brush --------------------------------------------------
-      // Convert pointer coords (display pixels) to sim pixels.
-      function toSim(e) {
-        const rect = c.getBoundingClientRect();
-        return {
-          x: (e.clientX - rect.left) * (W / rect.width),
-          y: (e.clientY - rect.top) * (H / rect.height)
-        };
+      const stroke = PS.brush.createStroke({ water: water, deposit: deposited, w: W, h: H });
+      function brush() {
+        return { radius: brushRadius, hardness: brushHardness, water: 0.3, pigment: 0.25 };
       }
-      let drawing = false;
-      let lastPt = null;
-
-      function applyStroke(path) {
-        // brush.stroke adds to `water` and `deposit`. We then fold the
-        // deposit mask into `deposited[]` (straight-to-paper in this
-        // chapter) and clear the mask.
-        PS.brush.stroke({ water: water, deposit: deposit, w: W, h: H }, path, {
-          radius: brushRadius,
-          hardness: brushHardness,
-          water: 0.3,
-          pigment: 0.25
-        });
-        for (let i = 0; i < deposit.length; i++) {
-          deposited[i] += deposit[i];
-          deposit[i] = 0;
-        }
-        render();
-      }
-
-      c.addEventListener('pointerdown', function (e) {
-        c.setPointerCapture(e.pointerId);
-        drawing = true;
-        lastPt = toSim(e);
-        applyStroke([lastPt]);
+      PS.pointer.attach(c, {
+        w: W, h: H,
+        down: function (pt) { stroke.begin(pt, brush()); render(); },
+        move: function (pt) { stroke.extend(pt, brush()); render(); },
+        up: function () { stroke.end(); }
       });
-      c.addEventListener('pointermove', function (e) {
-        if (!drawing) return;
-        const p = toSim(e);
-        applyStroke([lastPt, p]);
-        lastPt = p;
-      });
-      c.addEventListener('pointerup', function () { drawing = false; lastPt = null; });
-      c.addEventListener('pointercancel', function () { drawing = false; lastPt = null; });
 
       render();
     </script>

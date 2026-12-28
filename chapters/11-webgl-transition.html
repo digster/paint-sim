@@ -14,6 +14,7 @@
 <script src="../lib/grid.js"></script>
 <script src="../lib/paper.js"></script>
 <script src="../lib/brush.js"></script>
+<script src="../lib/pointer.js"></script>
 <script src="../lib/render.js"></script>
 <script src="../lib/pigment_layer.js"></script>
 <script src="../lib/capillary.js"></script>
@@ -118,7 +119,6 @@
             wTmp: PS.grid.create(SIM_W, SIM_H)
           }
         },
-        deposit: PS.grid.create(SIM_W, SIM_H),
         suspended: PS.grid.create(SIM_W, SIM_H),
         suspTmp: PS.grid.create(SIM_W, SIM_H),
         deposited: PS.grid.create(SIM_W, SIM_H),
@@ -245,60 +245,39 @@
       const ppDepositedShadow = PS.grid.create(SIM_W, SIM_H);
 
       // --------- input (drives both pipelines) -------------------------------
-      function toSim(canvas, e) {
-        const rect = canvas.getBoundingClientRect();
-        return {
-          x: (e.clientX - rect.left) * (SIM_W / rect.width),
-          y: (e.clientY - rect.top) * (SIM_H / rect.height)
+      const BRUSH = { radius: 0, hardness: 0.3, water: 0.5, pigment: 0.3 };
+      function brush() { BRUSH.radius = brushRadius; return BRUSH; }
+      const cpuStroke = PS.brush.createStroke({
+        water: cpu.state.water, deposit: cpu.suspended, w: SIM_W, h: SIM_H
+      });
+      // GPU: read the textures back, stamp into them, upload again.
+      const gpuTarget = {
+        water: PS.grid.create(SIM_W, SIM_H), deposit: PS.grid.create(SIM_W, SIM_H),
+        w: SIM_W, h: SIM_H
+      };
+      const gpuStroke = PS.brush.createStroke(gpuTarget);
+      function onGpu(draw) {
+        return function (pt) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, ppH.readFBO);
+          gl.readPixels(0, 0, SIM_W, SIM_H, gl.RED, gl.FLOAT, gpuTarget.water);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, ppSusp.readFBO);
+          gl.readPixels(0, 0, SIM_W, SIM_H, gl.RED, gl.FLOAT, gpuTarget.deposit);
+          draw(pt, brush());
+          uploadR(ppH.readTex, gpuTarget.water);
+          uploadR(ppSusp.readTex, gpuTarget.deposit);
         };
       }
-      function applyToCpu(a, b) {
-        PS.brush.stroke({ water: cpu.state.water, deposit: cpu.deposit, w: SIM_W, h: SIM_H }, [a, b], {
-          radius: brushRadius, hardness: 0.3, water: 0.5, pigment: 0.3
-        });
-        for (let i = 0; i < cpu.deposit.length; i++) {
-          cpu.suspended[i] += cpu.deposit[i];
-          cpu.deposit[i] = 0;
-        }
-      }
-      function applyToGpu(a, b) {
-        // Brush-stamp into CPU shadow buffers, then upload.
-        const tmpW = PS.grid.create(SIM_W, SIM_H);
-        const tmpD = PS.grid.create(SIM_W, SIM_H);
-        // Read current state so we add (we hold a shadow already; just merge).
-        gl.bindFramebuffer(gl.FRAMEBUFFER, ppH.readFBO);
-        gl.readPixels(0, 0, SIM_W, SIM_H, gl.RED, gl.FLOAT, tmpW);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, ppSusp.readFBO);
-        gl.readPixels(0, 0, SIM_W, SIM_H, gl.RED, gl.FLOAT, tmpD); // reuse buffer for suspended
-        // Apply brush to local arrays.
-        const tmpDep = PS.grid.create(SIM_W, SIM_H);
-        PS.brush.stroke({ water: tmpW, deposit: tmpDep, w: SIM_W, h: SIM_H }, [a, b], {
-          radius: brushRadius, hardness: 0.3, water: 0.5, pigment: 0.3
-        });
-        for (let i = 0; i < tmpDep.length; i++) tmpD[i] += tmpDep[i];
-        uploadR(ppH.readTex, tmpW);
-        uploadR(ppSusp.readTex, tmpD);
-      }
 
-      function bindCanvas(canvas, applyFn) {
-        let drawing = false, lastPt = null;
-        canvas.addEventListener('pointerdown', function (e) {
-          canvas.setPointerCapture(e.pointerId);
-          drawing = true; lastPt = toSim(canvas, e);
-          applyFn(lastPt, lastPt);
-        });
-        canvas.addEventListener('pointermove', function (e) {
-          if (!drawing) return;
-          const p = toSim(canvas, e);
-          applyFn(lastPt, p); lastPt = p;
-        });
-        canvas.addEventListener('pointerup', function () { drawing = false; lastPt = null; });
+      function bindCanvas(canvas, begin, extend, end) {
+        PS.pointer.attach(canvas, { w: SIM_W, h: SIM_H, down: begin, move: extend, up: end });
       }
       // For a true A/B you'd want one shared input that drives both. For
       // simplicity we let each canvas accept its own strokes — paint on
       // the left, paint on the right, compare.
-      bindCanvas(cpuC, applyToCpu);
-      bindCanvas(gpuC, applyToGpu);
+      bindCanvas(cpuC,
+        function (pt) { cpuStroke.begin(pt, brush()); },
+        function (pt) { cpuStroke.extend(pt, brush()); }, cpuStroke.end);
+      bindCanvas(gpuC, onGpu(gpuStroke.begin), onGpu(gpuStroke.extend), gpuStroke.end);
 
       // --------- controls ----------------------------------------------------
       PS.controls.slider(ctx.controlsEl, {

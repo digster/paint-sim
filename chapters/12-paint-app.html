@@ -14,6 +14,7 @@
 <script src="../lib/grid.js"></script>
 <script src="../lib/paper.js"></script>
 <script src="../lib/brush.js"></script>
+<script src="../lib/pointer.js"></script>
 <script src="../lib/render.js"></script>
 <script src="../lib/pigment_layer.js"></script>
 <script src="../lib/capillary.js"></script>
@@ -110,7 +111,6 @@
         }
       };
       const waterTmp = PS.grid.create(SIM_W, SIM_H);
-      const deposit = PS.grid.create(SIM_W, SIM_H);
 
       const imageData = cx.createImageData(SIM_W, SIM_H);
       const simCanvas = document.createElement('canvas');
@@ -257,41 +257,23 @@
       });
 
       // ------- input ---------------------------------------------------------
-      function toSim(e) {
-        const rect = c.getBoundingClientRect();
+      // One target object: pointing `deposit` at the selected pigment's field is
+      // all it takes to switch colours.
+      const target = { water: state.water, deposit: null, w: SIM_W, h: SIM_H };
+      const stroke = PS.brush.createStroke(target);
+      function brush() {
+        target.deposit = layers[app.pigmentIdx].suspended;
         return {
-          x: (e.clientX - rect.left) * (SIM_W / rect.width),
-          y: (e.clientY - rect.top) * (SIM_H / rect.height),
-          pressure: e.pressure || 1
+          radius: app.brushRadius, hardness: app.brushHardness, water: app.waterLoad,
+          pigment: app.brushMode === 'paint' ? app.pigmentLoad : 0
         };
       }
-      let drawing = false, lastPt = null;
-      function stamp(a, b) {
-        const isPaint = app.brushMode === 'paint';
-        PS.brush.stroke({ water: state.water, deposit: deposit, w: SIM_W, h: SIM_H }, [a, b], {
-          radius: app.brushRadius, hardness: app.brushHardness,
-          water: app.waterLoad, pigment: isPaint ? app.pigmentLoad : 0
-        });
-        if (isPaint) {
-          // Add the brush deposit into the *current pigment's* suspended field.
-          const susp = layers[app.pigmentIdx].suspended;
-          for (let i = 0; i < deposit.length; i++) {
-            susp[i] += deposit[i];
-            deposit[i] = 0;
-          }
-        } else {
-          deposit.fill(0);
-        }
-      }
-      c.addEventListener('pointerdown', function (e) {
-        c.setPointerCapture(e.pointerId);
-        drawing = true; lastPt = toSim(e); stamp(lastPt, lastPt);
+      PS.pointer.attach(c, {
+        w: SIM_W, h: SIM_H,
+        down: function (pt) { stroke.begin(pt, brush()); },
+        move: function (pt) { stroke.extend(pt, brush()); },
+        up: function () { stroke.end(); }
       });
-      c.addEventListener('pointermove', function (e) {
-        if (!drawing) return;
-        const p = toSim(e); stamp(lastPt, p); lastPt = p;
-      });
-      c.addEventListener('pointerup', function () { drawing = false; lastPt = null; });
 
       // ------- main loop -----------------------------------------------------
       // Granulation-aware settle (same as chapter 09, applied per pigment).

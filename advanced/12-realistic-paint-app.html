@@ -14,6 +14,7 @@
 <script src="../lib/grid.js"></script>
 <script src="../lib/paper.js"></script>
 <script src="../lib/brush.js"></script>
+<script src="../lib/pointer.js"></script>
 <script src="../lib/pigment_layer.js"></script>
 <script src="../lib/capillary.js"></script>
 <script src="../lib/controls.js"></script>
@@ -113,7 +114,6 @@
       const stam = PS.stam.create(W, H);
       const water = PS.grid.create(W, H);            // shallow-water height
       const waterTmp = PS.grid.create(W, H);
-      const deposit = PS.grid.create(W, H);
 
       const imageData = cx.createImageData(W, H);
       const simCanvas = document.createElement('canvas');
@@ -276,40 +276,23 @@
       });
 
       // ---- input -----------------------------------------------------------
-      function toSim(e) {
-        const r = c.getBoundingClientRect();
+      // One target object: pointing `deposit` at the selected pigment's field is
+      // all it takes to switch colours.
+      const target = { water: water, deposit: null, w: W, h: H };
+      const stroke = PS.brush.createStroke(target);
+      function brush() {
+        target.deposit = layers[app.pigmentIdx].suspended;
         return {
-          x: (e.clientX - r.left) * (W / r.width),
-          y: (e.clientY - r.top) * (H / r.height),
-          pressure: e.pressure || 1
+          radius: app.brushRadius, hardness: app.brushHardness, water: app.waterLoad,
+          pigment: app.brushMode === 'paint' ? app.pigmentLoad : 0
         };
       }
-      let drawing = false, lastPt = null;
-      function stamp(a, b) {
-        const isPaint = app.brushMode === 'paint';
-        PS.brush.stroke({ water: water, deposit: deposit, w: W, h: H }, [a, b], {
-          radius: app.brushRadius, hardness: app.brushHardness,
-          water: app.waterLoad, pigment: isPaint ? app.pigmentLoad : 0
-        });
-        if (isPaint) {
-          const susp = layers[app.pigmentIdx].suspended;
-          for (let i = 0; i < deposit.length; i++) {
-            susp[i] += deposit[i];
-            deposit[i] = 0;
-          }
-        } else {
-          deposit.fill(0);
-        }
-      }
-      c.addEventListener('pointerdown', function (e) {
-        c.setPointerCapture(e.pointerId);
-        drawing = true; lastPt = toSim(e); stamp(lastPt, lastPt);
+      PS.pointer.attach(c, {
+        w: W, h: H,
+        down: function (pt) { stroke.begin(pt, brush()); },
+        move: function (pt) { stroke.extend(pt, brush()); },
+        up: function () { stroke.end(); }
       });
-      c.addEventListener('pointermove', function (e) {
-        if (!drawing) return;
-        const p = toSim(e); stamp(lastPt, p); lastPt = p;
-      });
-      c.addEventListener('pointerup', function () { drawing = false; lastPt = null; });
 
       // ---- render: spectral KM composite -----------------------------------
       // Substrate spectrum (paper, lazily upsampled once and reused).

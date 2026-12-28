@@ -14,6 +14,7 @@
 <script src="../lib/grid.js"></script>
 <script src="../lib/paper.js"></script>
 <script src="../lib/brush.js"></script>
+<script src="../lib/pointer.js"></script>
 <script src="../lib/render.js"></script>
 <script src="../lib/pigment_layer.js"></script>
 <script src="../lib/capillary.js"></script>
@@ -85,7 +86,6 @@
       let paper = PS.paper.generate(W, H, { type: 'cold-press', seed: 17 });
       const water     = PS.grid.create(W, H);
       const waterTmp  = PS.grid.create(W, H);
-      const deposit   = PS.grid.create(W, H);
       const suspended = PS.grid.create(W, H);
       const suspTmp   = PS.grid.create(W, H);
       const deposited = PS.grid.create(W, H);
@@ -135,46 +135,24 @@
       PS.controls.button(ctx.controlsEl, {
         label: 'clear', primary: true,
         onClick: function () {
-          water.fill(0); suspended.fill(0); deposited.fill(0); deposit.fill(0);
+          water.fill(0); suspended.fill(0); deposited.fill(0);
         }
       });
 
       // ----- input -----------------------------------------------------------
-      function toSim(e) {
-        const rect = c.getBoundingClientRect();
+      const stroke = PS.brush.createStroke({ water: water, deposit: suspended, w: W, h: H });
+      function brush() {
         return {
-          x: (e.clientX - rect.left) * (W / rect.width),
-          y: (e.clientY - rect.top) * (H / rect.height)
+          radius: brushRadius, hardness: 0.25, water: 0.5,
+          pigment: brushMode === 'paint' ? 0.25 : 0     // water-only brush carries none
         };
       }
-      let drawing = false, lastPt = null;
-      function stamp(a, b) {
-        const isPaint = brushMode === 'paint';
-        PS.brush.stroke({ water: water, deposit: deposit, w: W, h: H }, [a, b], {
-          radius: brushRadius, hardness: 0.25,
-          water: 0.5,
-          // water-only brush: pigment load is 0 so deposit[] stays zero.
-          pigment: isPaint ? 0.25 : 0
-        });
-        if (isPaint) {
-          for (let i = 0; i < deposit.length; i++) {
-            suspended[i] += deposit[i];
-            deposit[i] = 0;
-          }
-        } else {
-          // deposit[] may still have zeros but clear for safety.
-          deposit.fill(0);
-        }
-      }
-      c.addEventListener('pointerdown', function (e) {
-        c.setPointerCapture(e.pointerId);
-        drawing = true; lastPt = toSim(e); stamp(lastPt, lastPt);
+      PS.pointer.attach(c, {
+        w: W, h: H,
+        down: function (pt) { stroke.begin(pt, brush()); },
+        move: function (pt) { stroke.extend(pt, brush()); },
+        up: function () { stroke.end(); }
       });
-      c.addEventListener('pointermove', function (e) {
-        if (!drawing) return;
-        const p = toSim(e); stamp(lastPt, p); lastPt = p;
-      });
-      c.addEventListener('pointerup', function () { drawing = false; lastPt = null; });
 
       // ----- loop ------------------------------------------------------------
       PS.raf(function (dt) {

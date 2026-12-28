@@ -14,6 +14,7 @@
 <script src="../lib/grid.js"></script>
 <script src="../lib/paper.js"></script>
 <script src="../lib/brush.js"></script>
+<script src="../lib/pointer.js"></script>
 <script src="../lib/render.js"></script>
 <script src="../lib/pigment_layer.js"></script>
 <script src="../lib/capillary.js"></script>
@@ -89,7 +90,6 @@
           wTmp: PS.grid.create(W, H)
         }
       };
-      const deposit   = PS.grid.create(W, H);
       const suspended = PS.grid.create(W, H);
       const suspTmp   = PS.grid.create(W, H);
       const deposited = PS.grid.create(W, H);
@@ -146,39 +146,21 @@
       });
 
       // ----- input -----------------------------------------------------------
-      function toSim(e) {
-        const rect = c.getBoundingClientRect();
+      const stroke = PS.brush.createStroke({ water: state.water, deposit: suspended, w: W, h: H });
+      function brush() {
+        const paint = brushMode === 'paint';
         return {
-          x: (e.clientX - rect.left) * (W / rect.width),
-          y: (e.clientY - rect.top) * (H / rect.height)
+          radius: brushRadius, hardness: 0.3,
+          water: paint ? 0.45 : 0.6,       // the water brush is wetter...
+          pigment: paint ? 0.3 : 0         // ...and carries no pigment
         };
       }
-      let drawing = false, lastPt = null;
-      function stamp(a, b) {
-        const isPaint = brushMode === 'paint';
-        PS.brush.stroke({ water: state.water, deposit: deposit, w: W, h: H }, [a, b], {
-          radius: brushRadius, hardness: 0.3,
-          water: isPaint ? 0.45 : 0.6,     // water brush is wetter, no pigment
-          pigment: isPaint ? 0.3 : 0
-        });
-        if (isPaint) {
-          for (let i = 0; i < deposit.length; i++) {
-            suspended[i] += deposit[i];
-            deposit[i] = 0;
-          }
-        } else {
-          deposit.fill(0);
-        }
-      }
-      c.addEventListener('pointerdown', function (e) {
-        c.setPointerCapture(e.pointerId);
-        drawing = true; lastPt = toSim(e); stamp(lastPt, lastPt);
+      PS.pointer.attach(c, {
+        w: W, h: H,
+        down: function (pt) { stroke.begin(pt, brush()); },
+        move: function (pt) { stroke.extend(pt, brush()); },
+        up: function () { stroke.end(); }
       });
-      c.addEventListener('pointermove', function (e) {
-        if (!drawing) return;
-        const p = toSim(e); stamp(lastPt, p); lastPt = p;
-      });
-      c.addEventListener('pointerup', function () { drawing = false; lastPt = null; });
 
       // ----- loop ------------------------------------------------------------
       PS.raf(function (dt) {
