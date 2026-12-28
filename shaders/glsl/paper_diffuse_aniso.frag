@@ -10,7 +10,7 @@
 precision highp float;
 
 uniform sampler2D u_conc;     // R32F ping-pong source
-uniform sampler2D u_fibre;    // RG32F static orientation
+uniform sampler2D u_fibre;    // RG8_SNORM static orientation
 uniform vec2  u_texel;        // 1.0 / vec2(W, H)
 uniform float u_d_par;
 uniform float u_d_per;
@@ -43,7 +43,9 @@ void main() {
 
   float dxx = cE - 2.0 * c0 + cW;
   float dyy = cS - 2.0 * c0 + cN;
-  float dxy = (cNE - cNW - cSE + cSW) * 0.25;
+  // y points down, so (+x, +y) is the SE corner. The opposite sign would
+  // mirror the tensor and send ink across the fibres.
+  float dxy = (cSE - cSW - cNE + cNW) * 0.25;
 
   float lap  = Dxx * dxx + Dyy * dyy + 2.0 * Dxy * dxy;
   o = vec4(c0 + u_dt * lap, 0.0, 0.0, 1.0);

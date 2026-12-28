@@ -15,6 +15,7 @@
 <script src="../lib/sidebar.js"></script>
 <script src="../lib/advanced/caps.js"></script>
 <script src="../lib/advanced/gpu_core.js"></script>
+<script src="../lib/advanced/aniso.js"></script>
 <script src="../lib/gl/gl_core.js"></script>
 
 <!-- Shaders: WGSL (WebGPU) + GLSL (WebGL2 fallback). Loaded as .js wrappers
@@ -56,7 +57,7 @@
     </div>
     <p>
       That gives three nontrivial entries (D<sub>xx</sub>, D<sub>yy</sub>,
-      D<sub>xy</sub>) which weight the four pieces of a 9-point Laplacian:
+      D<sub>xy</sub>) which weight the pieces of a 9-point stencil:
       ∂<sub>xx</sub>, ∂<sub>yy</sub>, and the mixed ∂<sub>xy</sub> via the
       4-corner stencil. Everything else — sampling, ping-pong, integration
       — works exactly as in chapter 01's heat-diffusion primer.
@@ -152,6 +153,15 @@
         up: function () { P.painting = false; }
       });
 
+      // Every backend steps by this. Large rates with a large time step would
+      // make the explicit scheme explode, so the step shrinks when it has to.
+      function safeDt() { return PS.aniso.stableDt(P.d_par, P.d_per, P.dt); }
+      function status(name, size, fps) {
+        const dt = safeDt();
+        hud.textContent = name + ' · ' + size + '² · ' + fps.get().toFixed(0) + ' fps'
+          + (dt < P.dt ? ' · dt limited to ' + dt.toFixed(2) : '');
+      }
+
       // ---- backend dispatch -------------------------------------------------
       PS.advanced.selectBackend().then(function (info) {
         if (info.name === 'webgpu') runWebGPU(info);
@@ -169,7 +179,7 @@
         // Concentration ping-pong: rgba16float storage textures (.x carries
         // the scalar; other channels unused but the format gives us
         // filterable sampling in the visualise pass).
-        let pp = PS.gpu.makePingPong(device, W, H, 'rgba16float');
+        const pp = PS.gpu.makePingPong(device, W, H, 'rgba16float');
 
         // Static fibre-orientation texture: rg8snorm sampled-only. We load
         // the Int8Array directly; signed-normalised hardware does the
@@ -202,70 +212,56 @@
           size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
         });
 
-        function makeStepBG(read, write) {
+        // Two textures ping-pong, so there are exactly two bind groups per
+        // pass: "A -> B" and "B -> A". Build both once and pick by which
+        // texture is currently the source.
+        function stepGroup(src, dst) {
           return device.createBindGroup({
             layout: stepPipe.getBindGroupLayout(0),
             entries: [
               { binding: 0, resource: { buffer: uniBuf } },
               { binding: 1, resource: fibreView },
-              { binding: 2, resource: read.view },
-              { binding: 3, resource: write.view }
+              { binding: 2, resource: src.view },
+              { binding: 3, resource: dst.view }
             ]
           });
         }
-        function makeVisBG(read) {
+        function visGroup(src) {
           return device.createBindGroup({
             layout: visPipe.getBindGroupLayout(0),
             entries: [
-              { binding: 0, resource: read.view },
+              { binding: 0, resource: src.view },
               { binding: 1, resource: fibreView },
               { binding: 2, resource: linearSampler },
               { binding: 3, resource: { buffer: visUniBuf } }
             ]
           });
         }
+        const texA = pp.read, texB = pp.write;
+        const stepAB = stepGroup(texA, texB), stepBA = stepGroup(texB, texA);
+        const visA = visGroup(texA), visB = visGroup(texB);
+        const stepUni = new Float32Array(4), visUni = new Float32Array(4);
 
-        // Brush stamp: write a small disc directly into the current "read"
-        // texture between frames. rgba16float upload needs IEEE 754 half-floats.
-        const stampSize = 12;
-        const stampF16 = new Uint16Array(stampSize * stampSize * 4);
-        function f32ToF16(v) {
-          const buf = new ArrayBuffer(4);
-          const fa = new Float32Array(buf), ua = new Uint32Array(buf);
-          fa[0] = v;
-          const x = ua[0];
-          const sign = (x >>> 31) & 0x1;
-          const exp = ((x >>> 23) & 0xff) - 127 + 15;
-          const frac = (x & 0x7fffff) >>> 13;
-          if (exp <= 0) return (sign << 15);
-          if (exp >= 0x1f) return (sign << 15) | 0x7c00;
-          return (sign << 15) | (exp << 10) | frac;
+        // Brush stamp: a small disc written directly into the current source
+        // texture. rgba16float wants half-floats, so encode it once up front.
+        const S = 12;
+        const stampF16 = new Uint16Array(S * S * 4);
+        for (let dy = 0; dy < S; dy++) {
+          for (let dx = 0; dx < S; dx++) {
+            const m = Math.max(0, 1 - Math.hypot(dx - S / 2, dy - S / 2) / (S / 2));
+            stampF16[(dy * S + dx) * 4] = PS.gpu.toHalf(m * 0.95);
+            stampF16[(dy * S + dx) * 4 + 3] = PS.gpu.toHalf(1);
+          }
         }
         function paintAt(px, py) {
-          const r = stampSize / 2;
-          for (let dy = 0; dy < stampSize; dy++) {
-            for (let dx = 0; dx < stampSize; dx++) {
-              const x = dx - r, y = dy - r;
-              const m = Math.max(0, 1 - Math.sqrt(x * x + y * y) / r);
-              const i = (dy * stampSize + dx) * 4;
-              stampF16[i]     = f32ToF16(m * 0.95);
-              stampF16[i + 1] = 0;
-              stampF16[i + 2] = 0;
-              stampF16[i + 3] = f32ToF16(1.0);
-            }
-          }
-          const ox = Math.max(0, Math.min(W - stampSize, px - (r | 0)));
-          const oy = Math.max(0, Math.min(H - stampSize, py - (r | 0)));
           device.queue.writeTexture(
-            { texture: pp.read.tex, origin: { x: ox, y: oy } },
-            stampF16, { bytesPerRow: stampSize * 8 },
-            { width: stampSize, height: stampSize }
+            { texture: pp.read.tex,
+              origin: { x: PS.clamp(px - S / 2, 0, W - S), y: PS.clamp(py - S / 2, 0, H - S) } },
+            stampF16, { bytesPerRow: S * 8 }, { width: S, height: S }
           );
         }
-
-        function clearAll() {
-          pp = PS.gpu.makePingPong(device, W, H, 'rgba16float');
-        }
+        const blank = new Uint16Array(W * H * 4);
+        function clearAll() { PS.gpu.writeTexture(device, pp.read.tex, W, H, blank, 8); }
 
         const fps = PS.fps();
         PS.raf(function (dt) {
@@ -273,14 +269,14 @@
           if (P.restart) { clearAll(); P.restart = false; }
           if (P.painting && P.paintAt) paintAt(P.paintAt.x, P.paintAt.y);
 
-          device.queue.writeBuffer(uniBuf, 0,
-            new Float32Array([P.d_par, P.d_per, P.dt, 0]));
-          device.queue.writeBuffer(visUniBuf, 0,
-            new Float32Array([P.show_fibres, 0, 0, 0]));
+          stepUni[0] = P.d_par; stepUni[1] = P.d_per; stepUni[2] = safeDt();
+          visUni[0] = P.show_fibres;
+          device.queue.writeBuffer(uniBuf, 0, stepUni);
+          device.queue.writeBuffer(visUniBuf, 0, visUni);
 
           const enc = device.createCommandEncoder();
           const cpass = enc.beginComputePass();
-          PS.gpu.dispatch(cpass, stepPipe, makeStepBG(pp.read, pp.write), W, H);
+          PS.gpu.dispatch(cpass, stepPipe, pp.read === texA ? stepAB : stepBA, W, H);
           cpass.end();
           pp.swap();
 
@@ -292,13 +288,13 @@
             }]
           });
           rpass.setPipeline(visPipe);
-          rpass.setBindGroup(0, makeVisBG(pp.read));
+          rpass.setBindGroup(0, pp.read === texA ? visA : visB);
           rpass.draw(6, 1, 0, 0);
           rpass.end();
           device.queue.submit([enc.finish()]);
 
-          hud.textContent = 'webgpu · ' + W + '² · ' + fps.get().toFixed(0) + ' fps';
-        });
+          status('webgpu', W, fps);
+        }, c);
       }
 
       // =======================================================================
@@ -309,7 +305,7 @@
         const { gl, quadVAO } = PS.gl.init(c);
 
         // Concentration ping-pong as R32F (single-channel float).
-        let pp = PS.gl.makePingPong(gl, W, H, 'R32F');
+        const pp = PS.gl.makePingPong(gl, W, H, 'R32F');
 
         // Fibre as RG8_SNORM (manually built since gl_core's createTex doesn't
         // expose it — it's a one-off for this chapter).
@@ -325,68 +321,67 @@
         const stepProg = PS.gl.compile(gl, PS.gl.VS, window.PS_SHADER.paper_diffuse_aniso_glsl);
         const visProg  = PS.gl.compile(gl, PS.gl.VS_DISPLAY, window.PS_SHADER.paper_visualize_glsl);
 
-        function paintAt(px, py) {
-          const r = 6, S = r * 2;
-          const buf = new Float32Array(S * S);
-          for (let dy = 0; dy < S; dy++) {
-            for (let dx = 0; dx < S; dx++) {
-              const x = dx - r, y = dy - r;
-              const m = Math.max(0, 1 - Math.sqrt(x * x + y * y) / r);
-              buf[dy * S + dx] = m * 0.95;
-            }
-          }
-          gl.bindTexture(gl.TEXTURE_2D, pp.readTex);
-          gl.texSubImage2D(gl.TEXTURE_2D,
-            0, Math.max(0, Math.min(W - S, px - r)),
-               Math.max(0, Math.min(H - S, py - r)),
-            S, S, gl.RED, gl.FLOAT, buf);
-          gl.bindTexture(gl.TEXTURE_2D, null);
+        // Uniform locations never change after linking; look them up once.
+        function locations(prog, names) {
+          const out = {};
+          names.forEach(function (n) { out[n] = gl.getUniformLocation(prog, n); });
+          return out;
         }
+        const stepU = locations(stepProg, ['u_conc', 'u_fibre', 'u_texel', 'u_d_par', 'u_d_per', 'u_dt']);
+        const visU  = locations(visProg,  ['u_conc', 'u_fibre', 'u_show_fibres']);
 
+        const S = 12;
+        const stampData = new Float32Array(S * S);
+        for (let dy = 0; dy < S; dy++) {
+          for (let dx = 0; dx < S; dx++) {
+            stampData[dy * S + dx] = 0.95 * Math.max(0, 1 - Math.hypot(dx - S / 2, dy - S / 2) / (S / 2));
+          }
+        }
+        function upload(x, y, w, h, data) {
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, pp.readTex);
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, w, h, gl.RED, gl.FLOAT, data);
+        }
+        const blank = new Float32Array(W * H);
+
+        function bind(prog, u) {
+          gl.useProgram(prog);
+          gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, pp.readTex);
+          gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, fibreTex);
+          gl.uniform1i(u.u_conc, 0);
+          gl.uniform1i(u.u_fibre, 1);
+        }
         function step() {
           gl.bindFramebuffer(gl.FRAMEBUFFER, pp.writeFBO);
           gl.viewport(0, 0, W, H);
-          gl.useProgram(stepProg);
-          gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, pp.readTex);
-          gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, fibreTex);
-          gl.uniform1i(gl.getUniformLocation(stepProg, 'u_conc'), 0);
-          gl.uniform1i(gl.getUniformLocation(stepProg, 'u_fibre'), 1);
-          gl.uniform2f(gl.getUniformLocation(stepProg, 'u_texel'), 1 / W, 1 / H);
-          gl.uniform1f(gl.getUniformLocation(stepProg, 'u_d_par'), P.d_par);
-          gl.uniform1f(gl.getUniformLocation(stepProg, 'u_d_per'), P.d_per);
-          gl.uniform1f(gl.getUniformLocation(stepProg, 'u_dt'),    P.dt);
+          bind(stepProg, stepU);
+          gl.uniform2f(stepU.u_texel, 1 / W, 1 / H);
+          gl.uniform1f(stepU.u_d_par, P.d_par);
+          gl.uniform1f(stepU.u_d_per, P.d_per);
+          gl.uniform1f(stepU.u_dt, safeDt());
           PS.gl.drawFullscreen(gl, quadVAO);
           pp.swap();
         }
-
         function render() {
           gl.bindFramebuffer(gl.FRAMEBUFFER, null);
           gl.viewport(0, 0, c.width, c.height);
-          gl.useProgram(visProg);
-          gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, pp.readTex);
-          gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, fibreTex);
-          gl.uniform1i(gl.getUniformLocation(visProg, 'u_conc'), 0);
-          gl.uniform1i(gl.getUniformLocation(visProg, 'u_fibre'), 1);
-          gl.uniform1f(gl.getUniformLocation(visProg, 'u_show_fibres'), P.show_fibres);
+          bind(visProg, visU);
+          gl.uniform1f(visU.u_show_fibres, P.show_fibres);
           PS.gl.drawFullscreen(gl, quadVAO);
         }
 
         const fps = PS.fps();
         PS.raf(function (dt) {
           fps.update(dt);
-          if (P.restart) {
-            const zero = new Float32Array(W * H);
-            gl.bindTexture(gl.TEXTURE_2D, pp.readTex);
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, W, H, 0, gl.RED, gl.FLOAT, zero);
-            gl.bindTexture(gl.TEXTURE_2D, pp.writeTex);
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, W, H, 0, gl.RED, gl.FLOAT, zero);
-            P.restart = false;
+          if (P.restart) { upload(0, 0, W, H, blank); P.restart = false; }
+          if (P.painting && P.paintAt) {
+            upload(PS.clamp(P.paintAt.x - S / 2, 0, W - S), PS.clamp(P.paintAt.y - S / 2, 0, H - S),
+              S, S, stampData);
           }
-          if (P.painting && P.paintAt) paintAt(P.paintAt.x, P.paintAt.y);
           step();
           render();
-          hud.textContent = 'webgl2 · ' + W + '² · ' + fps.get().toFixed(0) + ' fps';
-        });
+          status('webgl2', W, fps);
+        }, c);
       }
 
       // =======================================================================
@@ -400,30 +395,13 @@
         let B = new Float32Array(cw * ch);
         const fib = new Float32Array(cw * ch * 2);
         for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) {
-          const ang = Math.sin(x * 0.10) + Math.cos(y * 0.09);
-          fib[(y * cw + x) * 2]     = Math.cos(ang);
-          fib[(y * cw + x) * 2 + 1] = Math.sin(ang);
+          // Sample the shared field at this grid's coarser spacing.
+          const j = (((y * H / ch) | 0) * W + ((x * W / cw) | 0)) * 2;
+          fib[(y * cw + x) * 2]     = fibreI8[j] / 127;
+          fib[(y * cw + x) * 2 + 1] = fibreI8[j + 1] / 127;
         }
         function step() {
-          function idx(x, y) {
-            return Math.max(0, Math.min(cw - 1, x)) +
-                   Math.max(0, Math.min(ch - 1, y)) * cw;
-          }
-          for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) {
-            const c0 = A[idx(x, y)];
-            const cE = A[idx(x + 1, y)], cW = A[idx(x - 1, y)];
-            const cN = A[idx(x, y - 1)], cS = A[idx(x, y + 1)];
-            const cNE = A[idx(x + 1, y - 1)], cNW = A[idx(x - 1, y - 1)];
-            const cSE = A[idx(x + 1, y + 1)], cSW = A[idx(x - 1, y + 1)];
-            const fx = fib[(y * cw + x) * 2], fy = fib[(y * cw + x) * 2 + 1];
-            const Dxx = P.d_par * fx * fx + P.d_per * (1 - fx * fx);
-            const Dyy = P.d_par * fy * fy + P.d_per * (1 - fy * fy);
-            const Dxy = (P.d_par - P.d_per) * fx * fy;
-            const dxx = cE - 2 * c0 + cW;
-            const dyy = cS - 2 * c0 + cN;
-            const dxy = (cNE - cNW - cSE + cSW) * 0.25;
-            B[idx(x, y)] = c0 + P.dt * (Dxx * dxx + Dyy * dyy + 2 * Dxy * dxy);
-          }
+          PS.aniso.step(A, B, fib, cw, ch, P.d_par, P.d_per, safeDt());
           const t = A; A = B; B = t;
         }
         const id = cx2.createImageData(cw, ch);
@@ -443,7 +421,9 @@
           cx2.clearRect(0, 0, c.width, c.height);
           cx2.drawImage(tmp, 0, 0, c.width, c.height);
         }
-        PS.raf(function () {
+        const fps = PS.fps();
+        PS.raf(function (dt) {
+          fps.update(dt);
           if (P.restart) { A.fill(0); B.fill(0); P.restart = false; }
           if (P.painting && P.paintAt) {
             const sx = (P.paintAt.x * cw / W) | 0;
@@ -457,8 +437,8 @@
           }
           step();
           render();
-          hud.textContent = 'cpu fallback · ' + cw + '² · slow path';
-        });
+          status('cpu fallback', cw, fps);
+        }, c);
       }
     </script>
 
@@ -467,7 +447,7 @@
       <li>Drop a single blob with a slow click. With <code>D∥ = 0.85</code> and <code>D⊥ = 0.04</code> the spread is dramatically anisotropic — the blob stretches into an ellipse along the local fibre direction.</li>
       <li>Set both rates equal (e.g. 0.4 / 0.4) and drop another blob. Now you have plain isotropic diffusion: a perfect circle.</li>
       <li>Toggle "show fibres". The arrow overlay shows the orientation field; the ellipse always lines up with whatever the local fibre direction is at the cell where you dropped the blob.</li>
-      <li>Drag the time-step slider down if values explode. Anisotropic diffusion has a tighter CFL bound than the isotropic case — practical kernels in production cap <code>dt</code> based on max(<code>D∥</code>, <code>D⊥</code>).</li>
+      <li>Push both rates and the time step up. The HUD reports "dt limited": explicit diffusion explodes once <code>2·dt·(D∥ + D⊥)</code> exceeds 1, so the demo shrinks the step just enough to stay stable.</li>
     </ol>
 
     <div class="callout">

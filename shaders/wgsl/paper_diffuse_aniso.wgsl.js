@@ -48,7 +48,9 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
 
   let dxx = cE - 2.0 * c0 + cW;
   let dyy = cS - 2.0 * c0 + cN;
-  let dxy = (cNE - cNW - cSE + cSW) * 0.25;
+  // y points down, so (+x, +y) is the SE corner. The opposite sign would
+  // mirror the tensor and send ink across the fibres.
+  let dxy = (cSE - cSW - cNE + cNW) * 0.25;
 
   let lap  = Dxx * dxx + Dyy * dyy + 2.0 * Dxy * dxy;
   let cNew = c0 + u.dt * lap;

@@ -4,13 +4,13 @@
 // One compute pass per simulation tick. For each cell:
 //   * read its concentration and the local fibre orientation
 //   * build the diffusion tensor  D = D_par * (f f^T) + D_per * (I - f f^T)
-//   * apply a five-point Laplacian weighted by the tensor entries
+//   * apply a nine-point stencil weighted by the tensor entries
 //   * write the new concentration into the destination ping-pong texture.
 //
 // Storage layout:
 //   srcConc  rgba16float, .x  = concentration
 //   dstConc  rgba16float, .x  = next-step concentration
-//   fibre    rgba16float, .xy = local fibre direction (unit vector, signed)
+//   fibre    rg8snorm,    .xy = local fibre direction (unit vector, signed)
 //
 // Boundary: clamp-to-edge (no flux). Cheap and visually correct for an
 // in-bounds blob; once the blob hits the wall the chapter prose explains
@@ -63,7 +63,9 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
 
   let dxx = cE - 2.0 * c0 + cW;
   let dyy = cS - 2.0 * c0 + cN;
-  let dxy = (cNE - cNW - cSE + cSW) * 0.25;
+  // y points down, so (+x, +y) is the SE corner. The opposite sign would
+  // mirror the tensor and send ink across the fibres.
+  let dxy = (cSE - cSW - cNE + cNW) * 0.25;
 
   let lap  = Dxx * dxx + Dyy * dyy + 2.0 * Dxy * dxy;
   let cNew = c0 + u.dt * lap;

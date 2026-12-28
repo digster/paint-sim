@@ -36,7 +36,9 @@ void main() {
 
   float dxx = cE - 2.0 * c0 + cW;
   float dyy = cS - 2.0 * c0 + cN;
-  float dxy = (cNE - cNW - cSE + cSW) * 0.25;
+  // y points down, so (+x, +y) is the SE corner. The opposite sign would
+  // mirror the tensor and send ink across the fibres.
+  float dxy = (cSE - cSW - cNE + cNW) * 0.25;
 
   float lap  = Dxx * dxx + Dyy * dyy + 2.0 * Dxy * dxy;
   o = vec4(c0 + u_dt * lap, 0.0, 0.0, 1.0);
