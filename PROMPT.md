@@ -9,3 +9,7 @@
 ## 2026-04-24 — Second-track request
 
 > Also create another documentation folder for realistic/advanced simulation using advanced graphics APIs(webgl/webgpu/shaders/any other).
+
+## 2026-12-28 — In-depth analysis
+
+> do an in-depth analysis for any improvements.
