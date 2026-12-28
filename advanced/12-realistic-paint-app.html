@@ -15,11 +15,14 @@
 <script src="../lib/paper.js"></script>
 <script src="../lib/brush.js"></script>
 <script src="../lib/pointer.js"></script>
+<script src="../lib/render.js"></script>
 <script src="../lib/pigment_layer.js"></script>
 <script src="../lib/capillary.js"></script>
 <script src="../lib/controls.js"></script>
 <script src="../lib/source_view.js"></script>
 <script src="../lib/sidebar.js"></script>
+<script src="../lib/png16.js"></script>
+<script src="../lib/gl/gl_core.js"></script>
 
 <script src="../assets/cie1931_cmf.json.js"></script>
 <script src="../assets/spectral_pigments.json.js"></script>
@@ -27,6 +30,8 @@
 <script src="../lib/advanced/spectral.js"></script>
 <script src="../lib/advanced/spectral_km.js"></script>
 <script src="../lib/advanced/stam.js"></script>
+<script src="../lib/advanced/tonemap.js"></script>
+<script src="../lib/advanced/spectral_render.js"></script>
 </head>
 <body>
 <div class="page">
@@ -44,15 +49,14 @@
     </p>
     <ul>
       <li><strong>Incompressible fluid</strong>: Stam's Stable Fluids with a pressure projection (advanced 04). The wet area is the fluid and dry paper is open air, so a puddle slides downhill as one body. Water and pigment move in conservative form: only evaporation removes water.</li>
-      <li><strong>Spectral K-M render</strong>: every pixel composites pigment via 31-band Kubelka-Munk, integrated against CIE 1931 + D65, and tonemapped to sRGB (advanced 02, 03, 11). Mixes look like real paint.</li>
+      <li><strong>Spectral K-M render</strong>: every pixel mixes its pigments across 31 bands, integrates against CIE 1931 + D65, and ends in sRGB (advanced 02, 03, 11).</li>
     </ul>
     <p>
-      The render path is the most expensive thing here — per pixel we
-      mix an 8-pigment spectral stack and integrate 31 bands. To stay
-      interactive we run it at a modest 224² sim grid and upscale the
-      display canvas. On WebGPU you'd push to 768² with the same code
-      structure (compute shaders for spectral mix), but for a self-
-      contained <code>file://</code>-runnable demo the CPU path is fine.
+      The two halves run where they fit best. The simulation is branchy and
+      small, so it stays on the CPU at 224 × 168 cells. The spectral colour is
+      the same arithmetic for every pixel, so it runs in a WebGL2 fragment
+      shader at full canvas resolution. Without WebGL2 the same math runs on
+      the CPU, more slowly.
     </p>
 
     <h2>The app</h2>
@@ -69,10 +73,8 @@
     <script type="text/plain" id="demo-a12">
       const PS = ctx.PS;
       const c = ctx.canvas;
-      const cx = c.getContext('2d');
       const hudEl = document.getElementById('hud');
 
-      // Smaller sim grid here because the spectral composite is expensive.
       const W = 224, H = 168;
 
       const app = {
@@ -90,12 +92,13 @@
         evapRate: 0.07,
         settlingRate: 0.9,
         liftRate: 0.3,
-        edgeStrength: 4.5,
+        edgeStrength: 1.5,
         granulationMul: 1.0,
         tiltX: 0,
         tiltY: 0,
         pressureIters: 24,
-        tonemap: 'reinhard',         // 'linear' | 'reinhard' | 'aces'
+        tonemap: 'linear',           // 'linear' | 'reinhard' | 'aces'
+        exposure: 1,
         paused: false
       };
 
@@ -116,10 +119,9 @@
       const water = PS.grid.create(W, H);            // shallow-water height
       const waterTmp = PS.grid.create(W, H);
 
-      const imageData = cx.createImageData(W, H);
-      const simCanvas = document.createElement('canvas');
-      simCanvas.width = W; simCanvas.height = H;
-      const simCx = simCanvas.getContext('2d');
+      // Turns the pigment masses into a picture; see lib/advanced/spectral_render.js.
+      const renderer = PS.spectralRender.create(c, { w: W, h: H, pigments: palette });
+      function scene() { return { layers: layers, water: water, paper: app.paper }; }
       const fps = PS.fps();
 
       // ---- controls --------------------------------------------------------
@@ -217,12 +219,16 @@
       PS.controls.select(ctx.controlsEl, {
         label: 'tonemap',
         options: [
-          { label: 'linear (clip)',  value: 'linear' },
-          { label: 'Reinhard',       value: 'reinhard' },
-          { label: 'ACES (filmic)',  value: 'aces' }
+          { label: 'none (as painted)', value: 'linear' },
+          { label: 'Reinhard',          value: 'reinhard' },
+          { label: 'ACES (filmic)',     value: 'aces' }
         ],
         value: app.tonemap,
         onChange: function (v) { app.tonemap = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'curve strength', min: 0.2, max: 8, step: 0.1, value: app.exposure,
+        onChange: function (v) { app.exposure = v; }
       });
 
       const sectionPaper = document.createElement('div');
@@ -271,12 +277,14 @@
         }
       });
       PS.controls.button(ctx.controlsEl, {
-        label: 'save PNG',
+        label: 'save 16-bit PNG',
         onClick: function () {
-          const url = c.toDataURL('image/png');
-          const a = document.createElement('a');
-          a.href = url; a.download = 'paint-sim-realistic.png';
-          document.body.appendChild(a); a.click(); a.remove();
+          // Rendered from the fields at 4x the sim resolution, not copied from
+          // the screen, so it has more pixels and 65,536 levels per channel.
+          const px = renderer.pixels16(scene(), app, 4);
+          PS.png16.encode(px.data, px.w, px.h).then(function (png) {
+            PS.png16.download(png, 'paint-sim-realistic.png');
+          });
         }
       });
 
@@ -298,97 +306,6 @@
         move: function (pt) { stroke.extend(pt, brush()); },
         up: function () { stroke.end(); }
       });
-
-      // ---- render: spectral KM composite -----------------------------------
-      // Substrate spectrum (paper, lazily upsampled once and reused).
-      const paperLin = [
-        PS.color.srgbToLinear(app.paper.baseColor[0]),
-        PS.color.srgbToLinear(app.paper.baseColor[1]),
-        PS.color.srgbToLinear(app.paper.baseColor[2])
-      ];
-      const paperSpec = PS.spectral.upsample(paperLin);
-      const cmf = window.PS_CIE1931;
-
-      // Pre-pack each pigment's K, S into compact arrays for the hot loop.
-      const Karr = palette.map(function (p) { return p.K; });
-      const Sarr = palette.map(function (p) { return p.S; });
-
-      // Tonemap helpers in linear-light.
-      function tonemap(v) {
-        if (app.tonemap === 'linear') return PS.clamp(v, 0, 1);
-        if (app.tonemap === 'reinhard') return v / (1 + v);
-        // ACES (filmic) approximation by Krzysztof Narkowicz.
-        const a = 2.51, b = 0.03, cN = 2.43, dN = 0.59, eN = 0.14;
-        const t = (v * (a * v + b)) / (v * (cN * v + dN) + eN);
-        return PS.clamp(t, 0, 1);
-      }
-
-      // Per-pixel spectral composite. Walks the layer stack bottom-up,
-      // applying the finite-thickness K-M layer composite per band.
-      function compositePixel(i, paperHval) {
-        // Modulate substrate by paper height (the same texture trick as
-        // foundational render.js).
-        const tex = 0.78 + 0.22 * paperHval;
-        const subR = paperSpec;        // we don't multiply spec by tex; we'll
-        // multiply the resulting linear RGB instead at the end.
-
-        // Working spectrum (linear, per band). Start at substrate.
-        // Allocate once outside this function would be cleaner; the GC
-        // cost at 224×168 is acceptable.
-        let cur = subR;
-
-        // Walk layers in palette order.
-        for (let l = 0; l < layers.length; l++) {
-          const lay = layers[l];
-          const mass = (lay.suspended[i] + lay.deposited[i]) * 4.0;
-          if (mass < 1e-4) continue;
-          // Spectral KM composite: this allocates 31 floats; for a
-          // production GPU pipeline you'd inline into a shader. For
-          // teaching, the allocation is fine.
-          cur = PS.spectralKm.compositeOver(cur, Karr[l], Sarr[l], mass);
-        }
-
-        // Spectrum -> XYZ -> linear sRGB -> tonemap -> sRGB.
-        let X = 0, Y = 0, Z = 0;
-        for (let k = 0; k < 31; k++) {
-          const e = cur[k] * PS.spectral.D65[k];
-          X += e * cmf.x[k];
-          Y += e * cmf.y[k];
-          Z += e * cmf.z[k];
-        }
-        // Same normalisation as PS.spectral.toXYZ.
-        const norm = 1 / (function () {
-          let s = 0; for (let k = 0; k < 31; k++) s += cmf.y[k] * PS.spectral.D65[k];
-          return s;
-        }());
-        X *= norm; Y *= norm; Z *= norm;
-        let r =  3.2406 * X + -1.5372 * Y + -0.4986 * Z;
-        let g = -0.9689 * X +  1.8758 * Y +  0.0415 * Z;
-        let b =  0.0557 * X + -0.2040 * Y +  1.0570 * Z;
-        // Apply paper-texture brightness in linear light.
-        r *= tex; g *= tex; b *= tex;
-        return [tonemap(r), tonemap(g), tonemap(b)];
-      }
-
-      function renderComposite() {
-        const data = imageData.data;
-        const paperH = app.paper.height;
-        let i = 0, p = 0;
-        for (let y = 0; y < H; y++) {
-          for (let x = 0; x < W; x++, i++, p += 4) {
-            const lin = compositePixel(i, paperH[i]);
-            // Final sRGB encode for display.
-            data[p]     = (PS.color.linearToSrgb(lin[0]) * 255 + 0.5) | 0;
-            data[p + 1] = (PS.color.linearToSrgb(lin[1]) * 255 + 0.5) | 0;
-            data[p + 2] = (PS.color.linearToSrgb(lin[2]) * 255 + 0.5) | 0;
-            data[p + 3] = 255;
-          }
-        }
-        simCx.putImageData(imageData, 0, 0);
-        cx.imageSmoothingEnabled = false;
-        cx.clearRect(0, 0, c.width, c.height);
-        cx.drawImage(simCanvas, 0, 0, c.width, c.height);
-      }
 
       // A layer needs simulating only while some of its pigment is moving or
       // could be lifted.
@@ -447,8 +364,8 @@
           PS.capillary.evaporate(water, sdt, app.evapRate);
         }
 
-        renderComposite();
-        hudEl.textContent = fps.get().toFixed(0) + ' fps · spectral · ' + app.tonemap;
+        renderer.draw(scene(), app);
+        hudEl.textContent = fps.get().toFixed(0) + ' fps · spectral on ' + renderer.backend;
 
         // Sleep while paused, or once everything is dry and settled.
         if (app.paused) return false;
@@ -459,19 +376,18 @@
 
     <h2>What this proves</h2>
     <ul>
-      <li>The advanced pipeline is the foundational pipeline with two surgical replacements: <code>PS.fluid.step</code> → <code>PS.stam.step</code> and the per-RGB composite → <code>PS.spectralKm.compositeOver</code>. Same chapter-scaffolding, dramatically more honest physics and colour.</li>
-      <li>Compare a Hansa Yellow + Phthalo Blue mix here vs. foundational chapter 12. In the foundational app you'd struggle to make a vivid green; here the green emerges naturally as the two pigments diffuse into each other.</li>
+      <li>The advanced pipeline is the foundational pipeline with two parts swapped: <code>PS.fluid.step</code> → <code>PS.stam.step</code> and <code>PS.render.composite</code> → <code>PS.spectralRender</code>. The brush, paper, capillary and pigment-layer code is shared as-is.</li>
+      <li>Paint Hansa Yellow, let it dry a little, then paint Ultramarine Blue across it. Do the same in foundational chapter 12. There the overlap is grey; here it is a dull, believable green.</li>
       <li>Crank tilt Y to <code>0.15</code> with low viscosity and paint a wide wash: it runs down the page and leaves a stain behind. Set pressure sweeps to 0 to switch the projection off and compare.</li>
     </ul>
 
     <div class="callout">
       <span class="label">where this stops being a teaching project</span>
-      For a production-grade watercolour app you'd want: spectral
-      composite on the GPU (per pixel × 31 bands × 8 layers needs a
-      compute shader to be smooth at 768²); a proper layer stack
-      (advanced 09); fibre-aligned diffusion (advanced 08); and the
-      Marangoni edge term (advanced 10). Each is documented; the
-      pipeline plugged in here is the spine they'd attach to.
+      For a production-grade watercolour app you'd want the simulation on the
+      GPU as well, so the grid can grow (advanced 05); real glaze stacks
+      (advanced 09); fibre-aligned diffusion (advanced 08); and
+      evaporation-driven edges (advanced 10). Each has its own chapter, and
+      this pipeline is the spine they'd attach to.
     </div>
   </main>
 </div>

@@ -27,12 +27,12 @@
     <div id="capsBanner"></div>
 
     <p>
-      The whole reason chapter 04 of the foundations failed to make blue
-      + yellow into green is that three RGB channels are <em>not enough
-      wavelengths</em>. Real paint physics happens at every wavelength of
-      visible light. To model it honestly we need to track many bands —
-      31 of them at 10 nm steps from 400 to 700 nm is the practical
-      sweet spot.
+      Foundational chapter 04 ended with a puzzle: yellow and Phthalo Blue
+      made green, yellow and Ultramarine made grey. The green light that the
+      second pair shares sits in a narrow band that three RGB channels cannot
+      see. Real paint physics happens at every wavelength, so we need to track
+      many bands. 31 of them, at 10 nm steps from 400 to 700 nm, is the
+      practical sweet spot.
     </p>
 
     <h2>The pipeline</h2>
@@ -42,27 +42,27 @@
       CIE XYZ → linear RGB → sRGB
     </div>
     <p>
-      Spectral upsampling is the trickiest part. We take a linear RGB
-      triple and emit a spectral reflectance whose CIE-integrated colour
-      matches the input. There are several published methods (Smits 1999,
-      Mallett &amp; Yuksel 2019, Jakob &amp; Hanika 2019). We use a tiny
-      Gaussian-basis fit here:
+      Upsampling is the tricky part. Infinitely many spectra produce the same
+      RGB colour, and we need one that is plausible: smooth, and between 0
+      and 1 everywhere. Jakob &amp; Hanika (2019) found an elegant recipe.
+      Take a parabola over wavelength and squeeze it into [0, 1] with a
+      sigmoid:
     </p>
     <div class="formula">
-      R(λ) = clamp(r·B<sub>R</sub>(λ) + g·B<sub>G</sub>(λ) + b·B<sub>B</sub>(λ), 0, 1)
+      R(λ) = S(c₀·x² + c₁·x + c₂),&nbsp;&nbsp;&nbsp;S(p) = ½ + p / (2√(1 + p²))
     </div>
     <p>
-      where each B is a smooth Gaussian centred near the peak sensitivity
-      of the corresponding cone. It's much smaller than the real Jakob &amp;
-      Hanika LUT and good enough to make spectral K-M convincing.
+      Three coefficients, three targets (r, g, b). So for every colour there is
+      a curve that hits it exactly, and <code>PS.spectral.upsample</code> finds
+      it with Newton's method. A flat parabola gives a grey, a slope gives reds
+      and blues, a hump gives greens, and a dip gives magentas.
     </p>
 
     <h2>The demo: round-trip an arbitrary sRGB colour</h2>
     <p>
       Pick a colour. We upsample it to a spectrum, plot it, then push it
-      through CIE 1931 + D65 to get back to sRGB. The two swatches at the
-      bottom should match. The small ΔE you see is the round-trip error
-      from the basis fit.
+      through CIE 1931 + D65 to get back to sRGB. The two swatches should
+      match; the number underneath says how closely.
     </p>
 
     <div class="demo">
@@ -85,6 +85,10 @@
         onChange: function (v) { hex = v; render(); }
       });
 
+      // Canvas fonts cannot resolve CSS variables such as var(--font-mono), so
+      // spell the family out.
+      const MONO = 'Menlo, Consolas, monospace';
+
       function plotSpectrum(spectrum, x0, y0, w, h, label) {
         // Frame.
         cx.fillStyle = '#fff';
@@ -93,7 +97,7 @@
         cx.strokeRect(x0, y0, w, h);
         // X-axis labels (just the endpoints).
         cx.fillStyle = '#5e5b55';
-        cx.font = '11px var(--font-mono)';
+        cx.font = '11px ' + MONO;
         cx.fillText('400 nm', x0 + 2, y0 + h + 12);
         cx.fillText('700 nm', x0 + w - 38, y0 + h + 12);
         cx.fillText(label, x0, y0 - 4);
@@ -116,7 +120,7 @@
         cx.strokeStyle = '#cdc7b6';
         cx.strokeRect(x, y, w, h);
         cx.fillStyle = '#1f2026';
-        cx.font = '12px var(--font-mono)';
+        cx.font = '12px ' + MONO;
         cx.fillText(label + '  ' + hex, x, y + h + 14);
       }
 
@@ -138,14 +142,12 @@
         swatch(srgb, 30, 220, 130, 50, 'input');
         swatch(rt,   170, 220, 130, 50, 'after round-trip');
 
-        // Compute a simple ΔE in linear RGB (good enough as a sanity check).
-        const dr = srgb[0] - rt[0];
-        const dg = srgb[1] - rt[1];
-        const db = srgb[2] - rt[2];
-        const dE = Math.sqrt(dr*dr + dg*dg + db*db) * 100;
+        // Largest error of any channel, in 8-bit display levels.
+        const err = Math.max(
+          Math.abs(srgb[0] - rt[0]), Math.abs(srgb[1] - rt[1]), Math.abs(srgb[2] - rt[2])) * 255;
         cx.fillStyle = '#1f2026';
-        cx.font = '13px var(--font-mono)';
-        cx.fillText('round-trip error: ' + dE.toFixed(2) + ' (linear sRGB · 100)', 320, 248);
+        cx.font = '13px ' + MONO;
+        cx.fillText('largest error: ' + err.toFixed(1) + ' of 255', 320, 248);
       }
 
       render();
@@ -153,20 +155,18 @@
 
     <h2>Things to try</h2>
     <ul>
-      <li>Pick a saturated red. The spectrum has a strong peak in the long-wavelength end and almost nothing in the blue.</li>
-      <li>Pick a near-black. The spectrum sags toward zero everywhere — there's almost no reflectance.</li>
-      <li>Pick a saturated green. Notice the spectrum has a peak right where the cone-based <code>ȳ</code> matching function does — hence "green".</li>
-      <li>Watch the round-trip error: it's largest for very saturated primaries (the basis fit tradeoff). Greys round-trip almost perfectly.</li>
+      <li>Pick any grey. The spectrum is flat: equal reflectance everywhere is what grey <em>means</em>.</li>
+      <li>Pick a saturated red. The curve is a step: almost nothing below 580 nm, almost everything above.</li>
+      <li>Pick a magenta. The curve is a valley. There is no magenta in the rainbow; it is white with the green taken out.</li>
+      <li>Go to a fully saturated corner such as <code>#00ff00</code>. The curve becomes very steep, because only extreme spectra look that vivid. Real pigments never get there.</li>
     </ul>
 
     <div class="callout">
-      <span class="label">why a basis-fit, not a LUT</span>
-      The Jakob &amp; Hanika 2019 LUT is more accurate (and more expensive
-      — about 1 MB of float data). For a teaching project, the
-      Gaussian-basis approach lives in 50 lines, makes the pipeline easy
-      to inspect, and still produces blue + yellow → green in chapter 03.
-      Once you understand the pipeline, swapping in a LUT is a one-file
-      change.
+      <span class="label">why solve it live?</span>
+      The paper bakes its answers into a lookup table, because a film renderer
+      upsamples billions of texture colours. We upsample a handful, like the
+      paper tint, so running the solver directly is simpler. It fits in about a
+      hundred commented lines and there is no table to ship.
     </div>
 
     <h2>What's next</h2>
