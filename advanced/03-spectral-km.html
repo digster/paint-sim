@@ -205,7 +205,7 @@
   PS.sidebar.inject('a03');
   PS.sidebar.installChapterNav('a03');
   PS.advanced.selectBackend().then(function (info) {
-    PS.advanced.banner(document.getElementById('capsBanner'), info);
+    PS.advanced.banner(document.getElementById('capsBanner'), info, 'the CPU');
   });
   PS.sourceView.mount({
     scriptId: 'demo-a03',

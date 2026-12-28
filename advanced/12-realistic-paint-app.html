@@ -351,10 +351,12 @@
           for (let l = 0; l < layers.length; l++) {
             const lay = layers[l], info = PS.pigments.LIST[l];
             if (!hasPigment(lay)) continue;
-            PS.pigmentLayer.advect(lay.suspended, suspTmp, stam.u, stam.v, sdt, W, H);
-            lay.suspended.set(suspTmp);
-            PS.pigmentLayer.edgeMigrate(lay.suspended, suspTmp, water, sdt, app.edgeStrength, W, H);
-            lay.suspended.set(suspTmp);
+            if (PS.grid.anyAbove(lay.suspended, 0)) {        // nothing to carry once it has settled
+              PS.pigmentLayer.advect(lay.suspended, suspTmp, stam.u, stam.v, sdt, W, H);
+              lay.suspended.set(suspTmp);
+              PS.pigmentLayer.edgeMigrate(lay.suspended, suspTmp, water, sdt, app.edgeStrength, W, H);
+              lay.suspended.set(suspTmp);
+            }
             PS.pigmentLayer.lift(lay.suspended, lay.deposited, water, sdt, app.liftRate);
             PS.pigmentLayer.settle(lay.suspended, lay.deposited, water, sdt,
               app.settlingRate, info.density,
@@ -396,7 +398,7 @@
   PS.sidebar.inject('a12');
   PS.sidebar.installChapterNav('a12');
   PS.advanced.selectBackend().then(function (info) {
-    PS.advanced.banner(document.getElementById('capsBanner'), info);
+    PS.advanced.banner(document.getElementById('capsBanner'), info, 'the CPU for the simulation, WebGL2 for the colour');
   });
   PS.sourceView.mount({
     scriptId: 'demo-a12',

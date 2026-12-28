@@ -163,7 +163,8 @@
       }
 
       // ---- backend dispatch -------------------------------------------------
-      PS.advanced.selectBackend().then(function (info) {
+      // Function declarations below are hoisted, so returning early is fine.
+      return PS.advanced.selectBackend().then(function (info) {
         if (info.name === 'webgpu') runWebGPU(info);
         else if (info.name === 'webgl2') runWebGL2();
         else runCPU();
