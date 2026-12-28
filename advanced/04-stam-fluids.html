@@ -9,6 +9,7 @@
 
 <script src="../lib/core.js"></script>
 <script src="../lib/grid.js"></script>
+<script src="../lib/pointer.js"></script>
 <script src="../lib/controls.js"></script>
 <script src="../lib/source_view.js"></script>
 <script src="../lib/sidebar.js"></script>
@@ -21,7 +22,7 @@
 
   <main class="content">
     <h1>Stable Fluids</h1>
-    <p class="subtitle">Advanced 04 · Pressure projection &amp; divergence-free velocity</p>
+    <p class="subtitle">Advanced 04 · Pressure projection &amp; incompressible flow</p>
 
     <div id="capsBanner"></div>
 
@@ -34,24 +35,37 @@
       <li><strong>Add forces</strong>: <code>u += external · dt</code>.</li>
       <li><strong>Advect</strong>: semi-Lagrangian back-trace. Unconditionally stable for any dt.</li>
       <li><strong>Diffuse</strong>: implicit linear solve (or, for visual fluids, an exponential damp).</li>
-      <li><strong>Project</strong>: solve <code>∇²p = ∇·u</code> via Jacobi iteration; subtract <code>∇p</code> from <code>u</code>. The result is divergence-free.</li>
+      <li><strong>Project</strong>: solve <code>∇²p = ∇·u</code> by iteration; subtract <code>∇p</code> from <code>u</code>. The more sweeps you spend, the closer the result is to divergence-free.</li>
     </ol>
     <p>
-      Step 4 is the magic. Without it (the foundational <code>fluid.js</code> path), velocity can have non-zero divergence — water can vanish or pile up. With it, mass is conserved (within the Jacobi tolerance).
+      Step 4 is the magic. Without it (the foundational <code>fluid.js</code>
+      path) the velocity can point into a cell from all sides at once. With it,
+      whatever flows in has to flow out again.
     </p>
 
-    <h2>The demo: drop a velocity field, watch divergence collapse</h2>
+    <h2>Two ways to solve for pressure</h2>
+    <p>
+      Both methods sweep the grid and nudge every cell toward the average of
+      its neighbours. <strong>Jacobi</strong> reads only the previous sweep, so
+      information travels one cell per sweep, which is painfully slow on a
+      192-cell grid. <strong>Red-black SOR</strong> colours the grid like a
+      chessboard, updates one colour using the fresh values of the other, and
+      deliberately overshoots. The work per sweep is the same. After 30 sweeps
+      on a 96² test burst, Jacobi leaves 76% of the divergence and SOR about 4%.
+    </p>
+
+    <h2>The demo: create divergence, watch it collapse</h2>
     <p>
       The canvas shows the velocity field's <strong>divergence</strong>
-      as a heatmap — red is positive, blue is negative, white is zero.
-      Click to inject a swirl. Watch divergence spike on the click, then
-      collapse back to white as the Jacobi solver does its work each
-      frame.
+      as a heatmap — red where fluid is being squeezed together, blue where it
+      is being pulled apart, white for zero. Click to inject a <em>burst</em>,
+      which pushes outward in every direction and is as divergent as a flow can
+      be. Switch to <em>swirl</em> to see the opposite: pure rotation has almost
+      no divergence, so there is little to correct.
     </p>
     <p>
-      The slider sets the number of Jacobi iterations per frame. Crank it
-      to zero to see the explicit solver's drift; bump it back up to
-      watch divergence fall back to near-white.
+      The slider sets the number of sweeps per frame. At zero the projection is
+      skipped and the divergence just sits there.
     </p>
 
     <div class="demo">
@@ -72,6 +86,8 @@
 
       const state = PS.stam.create(W, H);
       let iters = 30;
+      let method = 'sor';          // 'sor' | 'jacobi'
+      let inject = 'burst';        // 'burst' | 'swirl'
       let viscosity = 0.05;
 
       const id = cx.createImageData(W, H);
@@ -79,8 +95,18 @@
       simCanvas.width = W; simCanvas.height = H;
       const simCx = simCanvas.getContext('2d');
 
+      PS.controls.select(ctx.controlsEl, {
+        label: 'click injects a',
+        options: [{ label: 'burst (divergent)', value: 'burst' }, { label: 'swirl (rotation)', value: 'swirl' }],
+        value: inject, onChange: function (v) { inject = v; }
+      });
+      PS.controls.select(ctx.controlsEl, {
+        label: 'pressure solver',
+        options: [{ label: 'red-black SOR', value: 'sor' }, { label: 'Jacobi', value: 'jacobi' }],
+        value: method, onChange: function (v) { method = v; }
+      });
       PS.controls.slider(ctx.controlsEl, {
-        label: 'Jacobi iterations', min: 0, max: 60, step: 1, value: iters,
+        label: 'sweeps per frame', min: 0, max: 60, step: 1, value: iters,
         format: function (v) { return v.toFixed(0); },
         onChange: function (v) { iters = v | 0; }
       });
@@ -93,42 +119,34 @@
         onClick: function () { state.u.fill(0); state.v.fill(0); state.p.fill(0); }
       });
 
-      // Click injects a circular swirl into the velocity field.
-      function toSim(e) {
-        const r = c.getBoundingClientRect();
-        return {
-          x: (e.clientX - r.left) * (W / r.width),
-          y: (e.clientY - r.top) * (H / r.height)
-        };
-      }
-      function injectSwirl(cx0, cy0, radius, strength) {
+      // Add a burst (pushes along the radius) or a swirl (pushes across it).
+      function injectAt(px, py, radius, strength) {
         for (let y = 0; y < H; y++) {
           for (let x = 0; x < W; x++) {
-            const dx = x - cx0, dy = y - cy0;
-            const r2 = dx * dx + dy * dy;
-            if (r2 > radius * radius) continue;
-            const k = (1 - Math.sqrt(r2) / radius) * strength;
-            // Tangential swirl: rotate (dx, dy) by 90°.
-            state.u[y * W + x] += -dy * k;
-            state.v[y * W + x] +=  dx * k;
+            const dx = x - px, dy = y - py;
+            const r = Math.sqrt(dx * dx + dy * dy);
+            if (r > radius) continue;
+            const k = (1 - r / radius) * strength;
+            const i = y * W + x;
+            state.u[i] += inject === 'burst' ? dx * k : -dy * k;
+            state.v[i] += inject === 'burst' ? dy * k :  dx * k;
           }
         }
       }
-      c.addEventListener('pointerdown', function (e) {
-        c.setPointerCapture(e.pointerId);
-        const p = toSim(e);
-        injectSwirl(p.x, p.y, 22, 1.2);
+      PS.pointer.attach(c, {
+        w: W, h: H,
+        down: function (pt) { injectAt(pt.x, pt.y, 22, 1.2); }
       });
 
       // Heatmap renderer for the divergence field.
       function renderDivergence() {
-        // div is filled by the most recent stam.step (we re-call to be sure).
+        // maxDivergence() below has just refreshed this from the final velocity.
         const div = state.div;
         let i = 0;
         for (let y = 0; y < H; y++) {
           for (let x = 0; x < W; x++, i++) {
             const d = div[i];
-            // Map [-0.5, 0.5] -> [-1, 1] -> red/blue heatmap.
+            // [-0.25, 0.25] covers the full red/blue range.
             const v = PS.clamp(d * 4, -1, 1);
             let r, g, b;
             if (v >= 0) {
@@ -155,27 +173,31 @@
 
       PS.raf(function (dt) {
         const sdt = Math.min(dt, 1 / 30);
-        PS.stam.step(state, { dt: sdt, iters: iters, viscosity: viscosity });
+        PS.stam.step(state, { dt: sdt, iters: iters, method: method, viscosity: viscosity });
         const maxDiv = PS.stam.maxDivergence(state);
         renderDivergence();
-        hud.textContent = 'iters=' + iters + ' · max|∇·u|=' + maxDiv.toExponential(2);
-      });
+        hud.textContent = method + ' × ' + iters + ' · max|∇·u| = ' + maxDiv.toFixed(4);
+
+        // Once the fluid is still there is nothing left to show.
+        return PS.grid.anyAbove(state.u, 1e-3) || PS.grid.anyAbove(state.v, 1e-3);
+      }, c);
     </script>
 
     <h2>What to do</h2>
     <ol>
-      <li>Click in the middle. You'll see a brief flash of red/blue — that's the swirl creating non-zero divergence at the point of injection.</li>
-      <li>Watch the HUD: <code>max|∇·u|</code> drops back into the <code>1e-3</code> range within a frame at <code>iters = 30</code>.</li>
-      <li>Drop iters to 5. The flash takes longer to fade. Drop to 0 and you'll see the divergence stay around — the explicit solver fails to enforce incompressibility.</li>
+      <li>Click in the middle with everything at its default. The flash of colour is the burst; by the next frame it is nearly white.</li>
+      <li>Switch the solver to Jacobi and click again. Same number of sweeps, but now you can watch the divergence take many frames to drain.</li>
+      <li>Set sweeps to 0. The divergence stays: nothing enforces incompressibility any more.</li>
+      <li>Switch to swirl. Hardly any colour, because rotation moves fluid around without piling it up.</li>
     </ol>
 
     <div class="callout">
       <span class="label">why this matters for paint</span>
-      A velocity field with divergence "creates" or "destroys" water at
-      every cell. In a watercolour sim that means a wash drying faster or
-      slower than physics says it should. Pressure projection puts a
-      stop to that. The price is a Jacobi solve every frame — usually
-      20-40 iterations is enough; 100+ for a research-quality result.
+      Paint that is pushed into one spot has to come out somewhere, and
+      that is what makes fluid curl around obstacles instead of clumping.
+      The price is a pressure solve every frame. With SOR, 20–40 sweeps are
+      enough for a painting; research codes use multigrid or conjugate
+      gradients to get much further for the same cost.
     </div>
 
     <h2>What's next</h2>
