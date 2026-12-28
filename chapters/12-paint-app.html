@@ -22,12 +22,15 @@
 <script src="../lib/controls.js"></script>
 <script src="../lib/source_view.js"></script>
 <script src="../lib/sidebar.js"></script>
+<script src="../lib/paint_ui.js"></script>
+<script src="../lib/png16.js"></script>
 </head>
 <body>
+<a class="skip-link" href="#main">Skip to content</a>
 <div class="page">
   <aside id="sidebar"></aside>
 
-  <main class="content">
+  <main class="content" id="main" tabindex="-1">
     <h1>Paint app</h1>
     <p class="subtitle">Chapter 12 · Foundations</p>
 
@@ -50,7 +53,7 @@
 
     <div class="demo">
       <div class="demo-stage">
-        <canvas id="c" width="640" height="480"></canvas>
+        <canvas id="c" role="img" aria-label="Painting: drag to paint" width="640" height="480"></canvas>
         <div class="demo-hud" id="hud"></div>
         <div class="demo-controls" id="ctrls"></div>
       </div>
@@ -120,19 +123,11 @@
       const fps = PS.fps();
 
       // ------- controls -------------------------------------------------------
-      // Pigment palette (live swatches built from the KM swatch of each entry).
-      const pigLabel = document.createElement('div');
-      pigLabel.style.fontWeight = '600'; pigLabel.style.margin = '0 0 4px 0';
-      pigLabel.textContent = 'pigment';
-      ctx.controlsEl.appendChild(pigLabel);
-      PS.controls.swatchRow(ctx.controlsEl,
-        PS.pigments.LIST.map(function (p) {
-          return { title: p.name, color: PS.color.rgbToHex(PS.pigments.swatch(p)) };
-        }),
-        { selectedIndex: app.pigmentIdx, onPick: function (i) { app.pigmentIdx = i; } }
-      );
-
-      PS.controls.select(ctx.controlsEl, {
+      // Everyday controls stay visible; the physics folds away in sections.
+      const paletteCtl = PS.controls.pigments(ctx.controlsEl, {
+        selectedIndex: app.pigmentIdx, onPick: function (i) { app.pigmentIdx = i; }
+      });
+      const modeCtl = PS.controls.select(ctx.controlsEl, {
         label: 'brush mode',
         options: [
           { label: 'paint',      value: 'paint' },
@@ -141,14 +136,10 @@
         value: app.brushMode,
         onChange: function (v) { app.brushMode = v; }
       });
-      PS.controls.slider(ctx.controlsEl, {
+      const radiusCtl = PS.controls.slider(ctx.controlsEl, {
         label: 'brush radius', min: 2, max: 28, step: 1, value: app.brushRadius,
         format: function (v) { return v.toFixed(0); },
         onChange: function (v) { app.brushRadius = v; }
-      });
-      PS.controls.slider(ctx.controlsEl, {
-        label: 'brush hardness', min: 0, max: 1, step: 0.02, value: app.brushHardness,
-        onChange: function (v) { app.brushHardness = v; }
       });
       PS.controls.slider(ctx.controlsEl, {
         label: 'water load', min: 0, max: 1, step: 0.02, value: app.waterLoad,
@@ -158,15 +149,13 @@
         label: 'pigment load', min: 0, max: 1, step: 0.02, value: app.pigmentLoad,
         onChange: function (v) { app.pigmentLoad = v; }
       });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'brush hardness', min: 0, max: 1, step: 0.02, value: app.brushHardness,
+        onChange: function (v) { app.brushHardness = v; }
+      });
 
-      const sectionPaper = document.createElement('div');
-      sectionPaper.style.borderTop = '1px solid var(--paper-edge)';
-      sectionPaper.style.margin = '14px 0 6px 0';
-      sectionPaper.style.paddingTop = '10px';
-      sectionPaper.style.fontWeight = '600';
-      sectionPaper.textContent = 'Paper';
-      ctx.controlsEl.appendChild(sectionPaper);
-      PS.controls.select(ctx.controlsEl, {
+      const paperEl = PS.controls.section(ctx.controlsEl, 'Paper');
+      PS.controls.select(paperEl, {
         label: 'type',
         options: [
           { label: 'cold-press', value: 'cold-press' },
@@ -179,87 +168,130 @@
           app.paper = PS.paper.generate(SIM_W, SIM_H, { type: v, seed: app.paperSeed });
         }
       });
-      PS.controls.button(ctx.controlsEl, {
-        label: 're-roll seed',
+      PS.controls.button(paperEl, {
+        label: 'different sheet',
         onClick: function () {
           app.paperSeed = (Math.random() * 1000) | 0;
           app.paper = PS.paper.generate(SIM_W, SIM_H, { type: app.paperType, seed: app.paperSeed });
         }
       });
 
-      const sectionSim = document.createElement('div');
-      sectionSim.style.borderTop = '1px solid var(--paper-edge)';
-      sectionSim.style.margin = '14px 0 6px 0';
-      sectionSim.style.paddingTop = '10px';
-      sectionSim.style.fontWeight = '600';
-      sectionSim.textContent = 'Simulation';
-      ctx.controlsEl.appendChild(sectionSim);
-      PS.controls.slider(ctx.controlsEl, {
+      const simEl = PS.controls.section(ctx.controlsEl, 'Simulation');
+      PS.controls.slider(simEl, {
         label: 'tilt X', min: -0.2, max: 0.2, step: 0.005, value: app.tiltX,
         onChange: function (v) { app.tiltX = v; }
       });
-      PS.controls.slider(ctx.controlsEl, {
+      PS.controls.slider(simEl, {
         label: 'tilt Y', min: -0.2, max: 0.2, step: 0.005, value: app.tiltY,
         onChange: function (v) { app.tiltY = v; }
       });
-      PS.controls.slider(ctx.controlsEl, {
+      PS.controls.slider(simEl, {
         label: 'viscosity', min: 0.02, max: 2, step: 0.02, value: app.viscosity,
         onChange: function (v) { app.viscosity = v; }
       });
-      PS.controls.slider(ctx.controlsEl, {
+      PS.controls.slider(simEl, {
         label: 'capillary', min: 0, max: 8, step: 0.1, value: app.capRate,
         onChange: function (v) { app.capRate = v; }
       });
-      PS.controls.slider(ctx.controlsEl, {
+      PS.controls.slider(simEl, {
         label: 'evaporation', min: 0, max: 0.3, step: 0.002, value: app.evapRate,
         onChange: function (v) { app.evapRate = v; }
       });
-      PS.controls.slider(ctx.controlsEl, {
+      PS.controls.slider(simEl, {
         label: 'settling', min: 0, max: 3, step: 0.02, value: app.settlingRate,
         onChange: function (v) { app.settlingRate = v; }
       });
-      PS.controls.slider(ctx.controlsEl, {
+      PS.controls.slider(simEl, {
         label: 'lifting', min: 0, max: 2, step: 0.05, value: app.liftRate,
         onChange: function (v) { app.liftRate = v; }
       });
-      PS.controls.slider(ctx.controlsEl, {
+      PS.controls.slider(simEl, {
         label: 'edge migration', min: 0, max: 12, step: 0.1, value: app.edgeStrength,
         onChange: function (v) { app.edgeStrength = v; }
       });
-      PS.controls.slider(ctx.controlsEl, {
+      PS.controls.slider(simEl, {
         label: 'granulation', min: 0, max: 2, step: 0.05, value: app.granulationMul,
         onChange: function (v) { app.granulationMul = v; }
       });
 
-      const sectionUtil = document.createElement('div');
-      sectionUtil.style.borderTop = '1px solid var(--paper-edge)';
-      sectionUtil.style.margin = '14px 0 6px 0';
-      sectionUtil.style.paddingTop = '10px';
-      ctx.controlsEl.appendChild(sectionUtil);
-      PS.controls.button(ctx.controlsEl, {
-        label: 'pause', onClick: function () { app.paused = !app.paused; }
-      });
-      PS.controls.button(ctx.controlsEl, {
+      // ------- undo, clear, save ----------------------------------------------
+      // Everything that makes up the painting. Paper and sliders are settings
+      // and stay as they are.
+      function paintingFields() {
+        const all = [state.water, state.u, state.v];
+        layers.forEach(function (lay) { all.push(lay.suspended, lay.deposited); });
+        return all;
+      }
+      const history = PS.paintUi.history(paintingFields, 15);
+      function undo() { history.undo(); showHistory(); }
+      function redo() { history.redo(); showHistory(); }
+      function remember() { history.save(); showHistory(); }
+
+      const actionsEl = document.createElement('div');
+      actionsEl.className = 'ctrl-section';
+      actionsEl.style.paddingTop = '12px';
+      ctx.controlsEl.appendChild(actionsEl);
+      const undoBtn = PS.controls.button(actionsEl, { label: 'undo', onClick: undo }).el;
+      const redoBtn = PS.controls.button(actionsEl, { label: 'redo', onClick: redo }).el;
+      function showHistory() {
+        undoBtn.disabled = !history.canUndo();
+        redoBtn.disabled = !history.canRedo();
+      }
+      showHistory();
+      const pauseBtn = PS.controls.button(actionsEl, { label: 'pause', onClick: togglePause }).el;
+      function togglePause() {
+        app.paused = !app.paused;
+        pauseBtn.textContent = app.paused ? 'resume' : 'pause';
+      }
+      PS.controls.button(actionsEl, {
         label: 'clear', primary: true,
         onClick: function () {
-          state.water.fill(0); state.u.fill(0); state.v.fill(0);
-          for (let l = 0; l < layers.length; l++) {
-            layers[l].suspended.fill(0); layers[l].deposited.fill(0);
-          }
+          remember();                               // a slip should not cost the painting
+          paintingFields().forEach(function (f) { f.fill(0); });
         }
       });
-      PS.controls.button(ctx.controlsEl, {
+      PS.controls.button(actionsEl, {
         label: 'save PNG',
         onClick: function () {
-          // The display canvas already has the up-to-date composite. Use
-          // toDataURL + an anchor click to trigger a download. Works under
-          // file:// because we generate the data URL ourselves.
-          const url = c.toDataURL('image/png');
-          const a = document.createElement('a');
-          a.href = url; a.download = 'paint-sim.png';
-          document.body.appendChild(a); a.click(); a.remove();
+          // Render again at 4x: enlarge the fields (which are smooth) and colour
+          // the result, instead of enlarging finished pixels.
+          const k = 4, w = SIM_W * k, h = SIM_H * k;
+          function big(f) { return PS.grid.resample(f, SIM_W, SIM_H, w, h); }
+          const used = layers.filter(hasPigment).map(function (lay) {
+            return { pigment: lay.pigment, suspended: big(lay.suspended), deposited: big(lay.deposited) };
+          });
+          const out = document.createElement('canvas');
+          out.width = w; out.height = h;
+          const outCx = out.getContext('2d'), img = outCx.createImageData(w, h);
+          PS.render.composite({
+            paper: { height: big(app.paper.height), baseColor: app.paper.baseColor },
+            layers: used, water: big(state.water), w: w, h: h
+          }, img);
+          outCx.putImageData(img, 0, 0);
+          out.toBlob(function (blob) { PS.png16.download(blob, 'paint-sim.png'); });
         }
       });
+
+      // ------- keyboard and brush outline -------------------------------------
+      PS.paintUi.brushRing(c, function () { return app.brushRadius / SIM_W; });
+      const keys = {
+        '[': function () { radiusCtl.set(app.brushRadius - 1); },
+        ']': function () { radiusCtl.set(app.brushRadius + 1); },
+        'w': function () { modeCtl.set(app.brushMode === 'paint' ? 'water' : 'paint'); },
+        ' ': togglePause,
+        'ctrl+z': undo, 'ctrl+shift+z': redo, 'ctrl+y': redo
+      };
+      layers.forEach(function (lay, i) { keys[i + 1] = function () { paletteCtl.set(i); }; });
+      PS.paintUi.shortcuts(c.closest('.demo'), Object.keys(keys).reduce(function (all, k) {
+        // Shortcuts arrive on the document, so wake the sleeping loop ourselves.
+        all[k] = function () { keys[k](); loop.wake(); };
+        return all;
+      }, {}));
+      const hint = document.createElement('p');
+      hint.className = 'hint';
+      hint.innerHTML = '<kbd>1</kbd>–<kbd>8</kbd> pigment · <kbd>[</kbd> <kbd>]</kbd> radius · '
+        + '<kbd>W</kbd> water · <kbd>Space</kbd> pause · <kbd>Ctrl</kbd>+<kbd>Z</kbd> undo';
+      ctx.controlsEl.appendChild(hint);
 
       // ------- input ---------------------------------------------------------
       // One target object: pointing `deposit` at the selected pigment's field is
@@ -275,7 +307,7 @@
       }
       PS.pointer.attach(c, {
         w: SIM_W, h: SIM_H,
-        down: function (pt) { stroke.begin(pt, brush()); },
+        down: function (pt) { remember(); stroke.begin(pt, brush()); },
         move: function (pt) { stroke.extend(pt, brush()); },
         up: function () { stroke.end(); }
       });
@@ -287,7 +319,7 @@
         return PS.grid.anyAbove(lay.suspended, 0) || PS.grid.anyAbove(lay.deposited, 0);
       }
 
-      PS.raf(function (dt) {
+      const loop = PS.raf(function (dt) {
         fps.update(dt);
 
         if (!app.paused) {
@@ -348,7 +380,8 @@
     <ul>
       <li>Every effect from chapters 5–10 composes cleanly. There's nothing app-specific in the simulation — the lib really is the simulator.</li>
       <li>Multi-pigment is just per-pigment <code>{suspended, deposited}</code> fields. Pigments that share a cell are mixed first (their <em>K</em> and <em>S</em> add up by mass), and the mixture is then laid over the paper with KM.</li>
-      <li>Save uses <code>canvas.toDataURL</code> so it works under <code>file://</code> with no plumbing.</li>
+      <li>Undo restores snapshots. A fluid cannot be run backwards, so before every stroke we copy all fields that have anything in them.</li>
+      <li>Save renders the painting again at four times the resolution. The fields are smooth, so enlarging <em>them</em> and colouring the result beats enlarging pixels.</li>
     </ul>
 
     <div class="callout">
