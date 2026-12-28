@@ -345,7 +345,7 @@
     <h2>What this proves</h2>
     <ul>
       <li>Every effect from chapters 5–10 composes cleanly. There's nothing app-specific in the simulation — the lib really is the simulator.</li>
-      <li>Multi-pigment is just per-pigment <code>{suspended, deposited}</code> fields. Render iterates layers in order, KM-compositing each one over the running result.</li>
+      <li>Multi-pigment is just per-pigment <code>{suspended, deposited}</code> fields. Pigments that share a cell are mixed first (their <em>K</em> and <em>S</em> add up by mass), and the mixture is then laid over the paper with KM.</li>
       <li>Save uses <code>canvas.toDataURL</code> so it works under <code>file://</code> with no plumbing.</li>
     </ul>
 
@@ -362,7 +362,7 @@
     <p>
       The advanced track. WebGPU compute shaders, spectral colour, Stam
       Stable Fluids, Marangoni edge physics, and the rendering pipeline
-      that finally makes blue + yellow look like green.
+      that turns yellow + Ultramarine from grey into green.
     </p>
   </main>
 </div>

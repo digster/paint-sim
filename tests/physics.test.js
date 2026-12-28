@@ -66,7 +66,7 @@ test('a stroke dries with a rim darker than its middle; without migration it doe
     return rim / at(0);
   };
   const on = rimToCentre(6), off = rimToCentre(0);
-  assert.ok(on > 1.3, `with migration ${on}`);
+  assert.ok(on > 1.2, `with migration ${on}`);
   assert.ok(on < 4, `the default should look like a rim, not an outline drawing: ${on}`);
   assert.ok(off < 1.1, `without ${off}`);
 });

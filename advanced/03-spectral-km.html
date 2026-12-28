@@ -26,7 +26,7 @@
 
   <main class="content">
     <h1>Spectral Kubelka-Munk</h1>
-    <p class="subtitle">Advanced 03 · Why blue + yellow finally makes green</p>
+    <p class="subtitle">Advanced 03 · Where the green in yellow + blue comes from</p>
 
     <div id="capsBanner"></div>
 
@@ -34,8 +34,8 @@
       The math we used in foundational chapter 04 is identical to what
       we'll use here. The only thing that changes is the resolution of
       the K and S coefficients — three bands (R, G, B) becomes thirty-one
-      bands (every 10 nm from 400 to 700). That single change fixes the
-      blue + yellow problem.
+      bands (every 10 nm from 400 to 700). That single change turns the dead
+      grey of yellow + Ultramarine back into green.
     </p>
 
     <h2>The demo: side-by-side mix</h2>
@@ -48,9 +48,9 @@
       <li><strong>delta</strong> — pixelwise difference between the two ramps, scaled up so it's visible.</li>
     </ul>
     <p>
-      The interesting thing is the green that emerges in the spectral
-      ramp around the middle of yellow ↔ blue. The per-RGB ramp goes
-      grey through that same region.
+      Both palettes are built from the same spectra, and a pure pigment looks
+      the same in both. So the ends of the two ramps agree, and everything that
+      differs in between is down to the number of bands.
     </p>
 
     <div class="demo">
@@ -66,9 +66,9 @@
       const cx = c.getContext('2d');
       const PS = ctx.PS;
 
-      // Default to Hansa Yellow + Phthalo Blue -- the classic comparison.
+      // Default to Hansa Yellow + Ultramarine -- the mix chapter 04 got wrong.
       let aIdx = 0;
-      let bIdx = 2;
+      let bIdx = 3;
 
       const palette = PS.pigments.LIST;          // per-RGB
       const sPalette = PS.spectralKm.LIST;       // spectral
@@ -176,19 +176,20 @@
 
     <h2>What you'll see</h2>
     <ul>
-      <li><strong>Hansa Yellow + Phthalo Blue</strong>: per-RGB ramp goes via grey; spectral ramp shows a real green band around <code>t = 0.4</code>. The delta panel is brightest in the green channel where the two methods diverge most.</li>
-      <li><strong>Quinacridone Magenta + Hansa Yellow</strong>: both methods agree closely. This is the easy case — neither pigment has a wavelength region where its absorption is "deceptive" at the channel resolution.</li>
-      <li><strong>Burnt Sienna + Ultramarine Blue</strong>: subtle warm-grey shift. Spectral matches what watercolourists actually get when they make this mix to grey out skies in landscapes.</li>
-      <li><strong>Phthalo Blue + Burnt Sienna</strong>: spectral is noticeably warmer — "Indigo-like" — vs the per-RGB which goes neutral.</li>
+      <li><strong>Hansa Yellow + Ultramarine Blue</strong>: the per-RGB ramp fades from khaki to a dead grey in the middle. The spectral ramp goes through olive and deep green. That's the overlap near 490 nm that three channels could not see.</li>
+      <li><strong>Hansa Yellow + Phthalo Blue</strong>: green in both. The spectral green is a cooler one, closer to emerald. Three channels sometimes get lucky, which is exactly what makes them hard to trust.</li>
+      <li><strong>Burnt Sienna + Ultramarine Blue</strong>: both reach the classic neutral grey, and the delta stays small.</li>
+      <li><strong>Phthalo Blue + Burnt Sienna</strong>: a cool slate in the spectral model, noticeably greener per-RGB.</li>
+      <li><strong>Titanium White + Phthalo Blue</strong>: the spectral tints keep more of their colour. Mixed with white, the pigment's reflectance peak shows more clearly.</li>
     </ul>
 
     <div class="callout">
-      <span class="label">why "the lesson, not a bug" finally pays off</span>
-      In foundational chapter 04 we deliberately demonstrated that
-      per-RGB K-M can't make blue + yellow into green. That was the
-      whole point: spectral resolution matters. Now you can see — by
-      reading 30 lines of <code>lib/advanced/spectral_km.js</code> — how
-      to fix it without rewriting any other math.
+      <span class="label">the overlap rule</span>
+      A mix can only reflect what <em>both</em> pigments leave behind. So the
+      colour of a mix is decided by where two curves overlap, not by the colours
+      they appear to be. Painters know this as "pick the blue that leans toward
+      green". The code is thirty lines in
+      <code>lib/advanced/spectral_km.js</code>, and nothing else had to change.
     </div>
 
     <h2>What's next</h2>
