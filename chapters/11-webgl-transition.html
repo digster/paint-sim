@@ -27,10 +27,11 @@
 <script src="../lib/sidebar.js"></script>
 </head>
 <body>
+<a class="skip-link" href="#main">Skip to content</a>
 <div class="page">
   <aside id="sidebar"></aside>
 
-  <main class="content">
+  <main class="content" id="main" tabindex="-1">
     <h1>WebGL2 transition</h1>
     <p class="subtitle">Chapter 11 · Foundations</p>
 
@@ -79,12 +80,12 @@
         <div class="compare" style="flex:1; padding:14px;">
           <div class="panel">
             <div class="panel-title">CPU (chapter 10 pipeline)</div>
-            <canvas id="cpu" width="320" height="240"></canvas>
+            <canvas id="cpu" role="img" aria-label="Painting simulated on the CPU: drag to paint on both" width="320" height="240"></canvas>
             <div style="font-family: var(--font-mono); font-size:11px; color:#5e5b55; margin-top:6px" id="cpuMs">—</div>
           </div>
           <div class="panel">
             <div class="panel-title">GPU (WebGL2)</div>
-            <canvas id="gpu" width="320" height="240"></canvas>
+            <canvas id="gpu" role="img" aria-label="The same painting simulated on the GPU" width="320" height="240"></canvas>
             <div style="font-family: var(--font-mono); font-size:11px; color:#5e5b55; margin-top:6px" id="gpuMs">—</div>
           </div>
         </div>
@@ -214,16 +215,9 @@
       slider('settling', 'settling', 0, 3, 0.02);
       slider('edge migration', 'edge', 0, 12, 0.1);
 
-      const lbl = document.createElement('div');
-      lbl.style.fontWeight = '600'; lbl.style.margin = '10px 0 4px 0';
-      lbl.textContent = 'pigment';
-      ctx.controlsEl.appendChild(lbl);
-      PS.controls.swatchRow(ctx.controlsEl,
-        PS.pigments.LIST.map(function (p) {
-          return { title: p.name, color: PS.color.rgbToHex(PS.pigments.swatch(p)) };
-        }),
-        { selectedIndex: pigIdx, onPick: function (i) { pigIdx = i; } }
-      );
+      PS.controls.pigments(ctx.controlsEl, {
+        selectedIndex: pigIdx, onPick: function (i) { pigIdx = i; }
+      });
       PS.controls.button(ctx.controlsEl, {
         label: 'clear both', primary: true,
         onClick: function () {

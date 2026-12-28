@@ -23,10 +23,11 @@
 <script src="../lib/sidebar.js"></script>
 </head>
 <body>
+<a class="skip-link" href="#main">Skip to content</a>
 <div class="page">
   <aside id="sidebar"></aside>
 
-  <main class="content">
+  <main class="content" id="main" tabindex="-1">
     <h1>Capillary wet-on-wet</h1>
     <p class="subtitle">Chapter 07 · Foundations</p>
 
@@ -68,7 +69,7 @@
 
     <div class="demo">
       <div class="demo-stage">
-        <canvas id="c" width="512" height="384"></canvas>
+        <canvas id="c" role="img" aria-label="Sheet of paper: drag to add water or paint and watch it spread" width="512" height="384"></canvas>
         <div class="demo-controls" id="ctrls"></div>
       </div>
       <div class="demo-source-panel" id="src"></div>
@@ -126,16 +127,9 @@
         onChange: function (v) { settlingRate = v; }
       });
 
-      const lbl = document.createElement('div');
-      lbl.style.fontWeight = '600'; lbl.style.margin = '10px 0 4px 0';
-      lbl.textContent = 'pigment';
-      ctx.controlsEl.appendChild(lbl);
-      PS.controls.swatchRow(ctx.controlsEl,
-        PS.pigments.LIST.map(function (p) {
-          return { title: p.name, color: PS.color.rgbToHex(PS.pigments.swatch(p)) };
-        }),
-        { selectedIndex: pigIdx, onPick: function (i) { pigIdx = i; } }
-      );
+      PS.controls.pigments(ctx.controlsEl, {
+        selectedIndex: pigIdx, onPick: function (i) { pigIdx = i; }
+      });
       PS.controls.button(ctx.controlsEl, {
         label: 'clear', primary: true,
         onClick: function () {

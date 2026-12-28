@@ -17,10 +17,11 @@
 <script src="../lib/advanced/stam.js"></script>
 </head>
 <body>
+<a class="skip-link" href="#main">Skip to content</a>
 <div class="page">
   <aside id="sidebar"></aside>
 
-  <main class="content">
+  <main class="content" id="main" tabindex="-1">
     <h1>Stable Fluids</h1>
     <p class="subtitle">Advanced 04 · Pressure projection &amp; incompressible flow</p>
 
@@ -70,7 +71,7 @@
 
     <div class="demo">
       <div class="demo-stage">
-        <canvas id="c" width="384" height="384"></canvas>
+        <canvas id="c" role="img" aria-label="Divergence heatmap: click to disturb the flow" width="384" height="384"></canvas>
         <div class="demo-hud" id="hud"></div>
         <div class="demo-controls" id="ctrls"></div>
       </div>

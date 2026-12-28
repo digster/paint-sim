@@ -17,10 +17,11 @@
 <script src="../lib/advanced/spectral.js"></script>
 </head>
 <body>
+<a class="skip-link" href="#main">Skip to content</a>
 <div class="page">
   <aside id="sidebar"></aside>
 
-  <main class="content">
+  <main class="content" id="main" tabindex="-1">
     <h1>Spectral colour</h1>
     <p class="subtitle">Advanced 02 · sRGB ↔ 31 bands ↔ CIE 1931 ↔ sRGB</p>
 
@@ -67,7 +68,7 @@
 
     <div class="demo">
       <div class="demo-stage">
-        <canvas id="c" width="540" height="320"></canvas>
+        <canvas id="c" role="img" aria-label="Reflectance spectrum of the chosen colour, with the input and round-trip swatches" width="540" height="320"></canvas>
         <div class="demo-controls" id="ctrls"></div>
       </div>
       <div class="demo-source-panel" id="src"></div>

@@ -23,10 +23,11 @@
 <script src="../lib/sidebar.js"></script>
 </head>
 <body>
+<a class="skip-link" href="#main">Skip to content</a>
 <div class="page">
   <aside id="sidebar"></aside>
 
-  <main class="content">
+  <main class="content" id="main" tabindex="-1">
     <h1>Wet-on-dry</h1>
     <p class="subtitle">Chapter 06 · Foundations</p>
 
@@ -67,7 +68,7 @@
 
     <div class="demo">
       <div class="demo-stage">
-        <canvas id="c" width="512" height="384"></canvas>
+        <canvas id="c" role="img" aria-label="Sheet of dry paper: drag to paint and watch it settle" width="512" height="384"></canvas>
         <div class="demo-controls" id="ctrls"></div>
       </div>
       <div class="demo-source-panel" id="src"></div>
@@ -96,16 +97,9 @@
       const simCx = simCanvas.getContext('2d');
 
       // ----- controls --------------------------------------------------------
-      const lbl = document.createElement('div');
-      lbl.style.fontWeight = '600'; lbl.style.margin = '0 0 4px 0';
-      lbl.textContent = 'pigment';
-      ctx.controlsEl.appendChild(lbl);
-      PS.controls.swatchRow(ctx.controlsEl,
-        PS.pigments.LIST.map(function (p) {
-          return { title: p.name, color: PS.color.rgbToHex(PS.pigments.swatch(p)) };
-        }),
-        { selectedIndex: pigIdx, onPick: function (i) { pigIdx = i; } }
-      );
+      PS.controls.pigments(ctx.controlsEl, {
+        selectedIndex: pigIdx, onPick: function (i) { pigIdx = i; }
+      });
       PS.controls.slider(ctx.controlsEl, {
         label: 'settling rate', min: 0, max: 5, step: 0.05, value: settlingRate,
         onChange: function (v) { settlingRate = v; }
@@ -178,7 +172,7 @@
     <ul>
       <li>Paint a patch, then leave it alone. Watch the sheen (the slight brightening from the water field) fade as evaporation drains the surface water. The pigment darkens a touch as settling concentrates it on the paper — that's not a coincidence, it's the same effect that makes a real wash look "deeper" once dry.</li>
       <li>Crank settling rate to 5 and watch a stroke set almost instantly. Crank it to 0 and the stroke stays "wet" forever — pigment never bonds to paper.</li>
-      <li>Switch to Titanium White (the last swatch). White scatters strongly, so the effect is subtle; try layering it over another pigment stroke.</li>
+      <li>Switch the pigment after painting: everything on the page changes colour. Up to chapter 11 there is only one pair of pigment fields, and the palette just says what to call it. Chapter 12 gives every pigment its own pair.</li>
     </ul>
 
     <div class="callout">

@@ -26,10 +26,11 @@
 <script src="../shaders/glsl/paper_visualize.frag.js"></script>
 </head>
 <body>
+<a class="skip-link" href="#main">Skip to content</a>
 <div class="page">
   <aside id="sidebar"></aside>
 
-  <main class="content">
+  <main class="content" id="main" tabindex="-1">
     <h1>Paper-coupled transport</h1>
     <p class="subtitle">Advanced 08 · Anisotropic diffusion in fibre-aligned paper</p>
 
@@ -73,7 +74,7 @@
 
     <div class="demo">
       <div class="demo-stage">
-        <canvas id="c" width="384" height="384"></canvas>
+        <canvas id="c" role="img" aria-label="Fibrous paper: hold to drop ink and watch it follow the fibres" width="384" height="384"></canvas>
         <div class="demo-hud" id="hud"></div>
         <div class="demo-controls" id="ctrls"></div>
       </div>

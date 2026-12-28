@@ -12,6 +12,13 @@
  * design tokens).
  * =========================================================================== */
 
+/* Demos may be wider than the prose column, so that the controls fit beside
+   the canvas instead of below it. The width follows the free space next to the
+   sidebar, up to what the largest canvas plus a control column needs. */
+@media (min-width: 1100px) {
+  .demo { width: min(1000px, calc(100vw - var(--sidebar-w) - 2 * var(--gutter) - 20px)); }
+}
+
 .demo {
   margin: 28px 0 36px 0;
   border: 1px solid var(--paper-edge);
@@ -33,7 +40,9 @@
   display: block;
   background: #fff;
   image-rendering: pixelated;
-  image-rendering: crisp-edges;
+  max-width: 100%;               /* shrink on phones; pointer.js rescales input */
+  height: auto;
+  align-self: flex-start;
   cursor: crosshair;
   touch-action: none;            /* allow pointer events on touch without scroll */
 }
@@ -57,8 +66,19 @@
 }
 .demo-hud.right { left: auto; right: 8px; }
 
-/* Controls: rendered by lib/controls.js. We keep DOM minimal — labels are
-   actual <label>s wrapped around <input>s. */
+/* Outline of the brush, moved by lib/paint_ui.js. Two strokes, one light and one
+   dark, stay visible on any colour. */
+.brush-ring {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  box-shadow: 0 0 0 1px rgba(31, 32, 38, 0.6);
+  pointer-events: none;
+}
+
+/* Controls: rendered by lib/controls.js. */
 .demo-controls {
   flex: 1 1 240px;
   padding: 16px 18px;
@@ -135,6 +155,22 @@
   border-color: var(--accent-soft);
 }
 
+.demo-controls button:disabled { opacity: 0.45; cursor: default; }
+
+/* Collapsible groups, for demos with many controls. */
+.ctrl-section { border-top: 1px solid var(--paper-edge); }
+.ctrl-section > summary { padding: 9px 0; font-weight: 600; cursor: pointer; }
+.ctrl-section > div { padding: 2px 0 6px 0; }
+.demo-controls .hint { color: var(--ink-soft); font-size: 12px; margin: 10px 0 0 0; }
+.demo-controls kbd {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 0 4px;
+  border: 1px solid #cdc7b6;
+  border-radius: 3px;
+  background: #fff;
+}
+
 /* Source panel — the syntax-highlighted view of the demo's actual code. */
 .demo-source-panel {
   background: #1e1f24;
@@ -142,8 +178,6 @@
   font-family: var(--font-mono);
   font-size: 12.5px;
   line-height: 1.5;
-  padding: 14px 16px;
-  overflow-x: auto;
 }
 /* Reset the inline-<code> styling from site.css so it doesn't bleed into
    the syntax-highlighted source panel. site.css's `main.content code` rule
@@ -163,6 +197,9 @@
 }
 .demo-source-panel pre {
   margin: 0;
+  padding: 14px 16px;
+  overflow: auto;
+  max-height: 75vh;
   white-space: pre;
   tab-size: 2;
 }
@@ -170,19 +207,19 @@
 .demo-source-panel .tok-kw { color: #c98aff; }      /* keyword */
 .demo-source-panel .tok-str { color: #b9d394; }     /* string */
 .demo-source-panel .tok-num { color: #f0a878; }     /* number */
-.demo-source-panel .tok-com { color: #6e7783; font-style: italic; } /* comment */
+.demo-source-panel .tok-com { color: #95a0ae; font-style: italic; } /* comment */
 .demo-source-panel .tok-fn  { color: #7cc1d8; }     /* function name */
 
 .demo-source-panel-header {
   background: #15161a;
   color: #9aa0a8;
   font-family: var(--font-mono);
-  font-size: 11px;
-  padding: 6px 14px;
+  font-size: 12px;
+  padding: 10px 14px;
   border-top: 1px solid #2c2e35;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  cursor: pointer;
 }
+.demo-source-panel-header:hover { color: #fff; }
 
 /* Side-by-side comparison panels (used in chapter 03, 04, 11, etc.) */
 .compare {
@@ -191,6 +228,7 @@
   gap: 14px;
   margin: 18px 0;
 }
+@media (max-width: 640px) { .compare { grid-template-columns: 1fr; } }
 .compare .panel {
   background: #fff;
   border: 1px solid var(--paper-edge);
@@ -213,29 +251,16 @@
   background: #fff;
 }
 
-/* Pigment swatch chips — used in chapter 04 and the paint apps. */
-.swatch-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
-.swatch {
-  width: 28px;
+/* Pigment swatch chips — a radio group built by PS.controls.swatchRow. */
+.swatch-name { font-weight: 600; }
+.swatch-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0; }
+.demo-controls .swatch {
+  width: 28px;                   /* eight fit side by side in the control column */
   height: 28px;
+  margin: 0;
+  padding: 0;
   border-radius: 3px;
   border: 2px solid transparent;
-  cursor: pointer;
-  position: relative;
+  background-clip: padding-box;
 }
-.swatch.selected { border-color: var(--ink); }
-.swatch[title]:hover::after {
-  content: attr(title);
-  position: absolute;
-  bottom: -22px;
-  left: 50%;
-  transform: translateX(-50%);
-  font-family: var(--font-sans);
-  font-size: 11px;
-  background: var(--ink);
-  color: #fff;
-  padding: 2px 6px;
-  border-radius: 2px;
-  white-space: nowrap;
-  pointer-events: none;
-}
+.demo-controls .swatch.selected { border-color: var(--ink); }

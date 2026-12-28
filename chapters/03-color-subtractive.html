@@ -14,10 +14,11 @@
 <script src="../lib/sidebar.js"></script>
 </head>
 <body>
+<a class="skip-link" href="#main">Skip to content</a>
 <div class="page">
   <aside id="sidebar"></aside>
 
-  <main class="content">
+  <main class="content" id="main" tabindex="-1">
     <h1>Subtractive mixing</h1>
     <p class="subtitle">Chapter 03 · Foundations</p>
 
@@ -66,7 +67,7 @@
 
     <div class="demo">
       <div class="demo-stage">
-        <canvas id="c" width="540" height="280"></canvas>
+        <canvas id="c" role="img" aria-label="Three colour ramps: sRGB average, linear-light average, filter multiply" width="540" height="280"></canvas>
         <div class="demo-controls" id="ctrls"></div>
       </div>
       <div class="demo-source-panel" id="src"></div>
