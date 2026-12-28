@@ -306,10 +306,12 @@
           for (let l = 0; l < layers.length; l++) {
             const lay = layers[l];
             if (!hasPigment(lay)) continue;
-            PS.pigmentLayer.advect(lay.suspended, suspTmp, state.u, state.v, sdt, SIM_W, SIM_H);
-            lay.suspended.set(suspTmp);
-            PS.pigmentLayer.edgeMigrate(lay.suspended, suspTmp, state.water, sdt, app.edgeStrength, SIM_W, SIM_H);
-            lay.suspended.set(suspTmp);
+            if (PS.grid.anyAbove(lay.suspended, 0)) {        // nothing to carry once it has settled
+              PS.pigmentLayer.advect(lay.suspended, suspTmp, state.u, state.v, sdt, SIM_W, SIM_H);
+              lay.suspended.set(suspTmp);
+              PS.pigmentLayer.edgeMigrate(lay.suspended, suspTmp, state.water, sdt, app.edgeStrength, SIM_W, SIM_H);
+              lay.suspended.set(suspTmp);
+            }
             PS.pigmentLayer.lift(lay.suspended, lay.deposited, state.water, sdt, app.liftRate);
             PS.pigmentLayer.settle(lay.suspended, lay.deposited, state.water, sdt,
               app.settlingRate, lay.pigment.density,
