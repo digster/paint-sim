@@ -1,0 +1,33 @@
+# The course has no dependencies and no build step. This only runs its tests.
+name: tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test "tests/*.test.js"
+      # Generated files must match their sources.
+      - run: node tools/wrap_shaders.js && node tools/build_pigments.js && git diff --exit-code
+
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # --no-save: no package.json or lock file ends up in the project.
+      - run: npm install --no-save playwright && npx playwright install --with-deps chromium
+      - run: node --test --test-concurrency=1 "tests/browser/*.test.js"
