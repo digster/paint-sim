@@ -35,7 +35,7 @@
 
     <div class="track">
       <h2>Foundations</h2>
-      <div class="desc">Pure JavaScript + Canvas 2D, with a small WebGL2 port near the end. Read every line.</div>
+      <div class="desc">Pure JavaScript + Canvas 2D, with a WebGL2 port near the end. Read every line.</div>
       <ol>
         <li><a href="chapters/01-intro.html">Intro &amp; canvas setup</a> &mdash; brush stroke on a plain canvas, RAF loop.</li>
         <li><a href="chapters/02-color-additive.html">RGB additive mixing</a> &mdash; why screens add light the way they do, and why averaging sRGB is wrong.</li>
@@ -48,26 +48,26 @@
         <li><a href="chapters/09-edge-darkening-granulation.html">Edges &amp; granulation</a> &mdash; the famous halo, and pigment in paper valleys.</li>
         <li><a href="chapters/10-backruns.html">Backruns</a> &mdash; cauliflower blooms from a drop of fresh water.</li>
         <li><a href="chapters/11-webgl-transition.html">WebGL2 transition</a> &mdash; the same sim ported to fragment shaders.</li>
-        <li><a href="chapters/12-paint-app.html">Paint app</a> &mdash; everything wired into a working app you can save from.</li>
+        <li><a href="chapters/12-paint-app.html">Paint app</a> &mdash; everything wired into a working app, with undo and export.</li>
       </ol>
     </div>
 
     <div class="track">
       <h2>Advanced &mdash; realistic simulation</h2>
-      <div class="desc">WebGPU compute as primary backend, WebGL2 fragment shaders as fallback. Spectral colour, Stam fluids, edge physics.</div>
+      <div class="desc">Spectral colour, incompressible flow, particles, coffee rings. Uses WebGPU or WebGL2 where a GPU helps.</div>
       <ol>
         <li><a href="advanced/index.html">Overview &amp; backend detection</a> &mdash; WebGPU/WebGL2 capability banner.</li>
-        <li><a href="advanced/01-gpu-primer.html">GPU primer</a> &mdash; compute workgroups, ping-pong textures, the profiler.</li>
+        <li><a href="advanced/01-gpu-primer.html">GPU primer</a> &mdash; compute workgroups, ping-pong textures, how to time a GPU.</li>
         <li><a href="advanced/02-spectral-color.html">Spectral colour</a> &mdash; sRGB ↔ 31 bands ↔ CIE 1931 ↔ sRGB round-trips.</li>
         <li><a href="advanced/03-spectral-km.html">Spectral K-M</a> &mdash; the chapter-04 fix: yellow + Ultramarine turns from grey to green.</li>
-        <li><a href="advanced/04-stam-fluids.html">Stable Fluids</a> &mdash; Jacobi pressure projection; divergence-free velocity.</li>
-        <li><a href="advanced/05-shallow-water-gpu.html">Shallow water (GPU)</a> &mdash; Curtis on the GPU at 1024².</li>
-        <li><a href="advanced/06-sph-water.html">SPH water</a> &mdash; particle-based free-surface flow.</li>
-        <li><a href="advanced/07-lattice-boltzmann.html">Lattice-Boltzmann</a> &mdash; D2Q9 streaming for capillary diffusion.</li>
+        <li><a href="advanced/04-stam-fluids.html">Stable Fluids</a> &mdash; pressure projection, and two ways to solve for it.</li>
+        <li><a href="advanced/05-shallow-water-gpu.html">Shallow water (GPU)</a> &mdash; a large grid with masking fluid you can paint and peel.</li>
+        <li><a href="advanced/06-sph-water.html">SPH water</a> &mdash; droplets made of particles, hitting paper.</li>
+        <li><a href="advanced/07-lattice-boltzmann.html">Lattice-Boltzmann</a> &mdash; diffusion from nine numbers per cell.</li>
         <li><a href="advanced/08-paper-coupled-transport.html">Paper-coupled transport</a> &mdash; anisotropic, fibre-aligned diffusion.</li>
-        <li><a href="advanced/09-multi-layer-pigment.html">Multi-layer pigment</a> &mdash; glaze stacks, lifting, granulation as 3D height.</li>
-        <li><a href="advanced/10-edge-physics.html">Edge physics</a> &mdash; Marangoni flow, the coffee-ring effect.</li>
-        <li><a href="advanced/11-rendering-pipeline.html">Rendering pipeline</a> &mdash; spectral → XYZ → tonemap → display.</li>
+        <li><a href="advanced/09-multi-layer-pigment.html">Multi-layer pigment</a> &mdash; glazes: when the order of layers matters.</li>
+        <li><a href="advanced/10-edge-physics.html">Edge physics</a> &mdash; why drying paint leaves a ring, and what undoes it.</li>
+        <li><a href="advanced/11-rendering-pipeline.html">Rendering pipeline</a> &mdash; the same paints under lamps and daylight.</li>
         <li><a href="advanced/12-realistic-paint-app.html">Realistic paint app</a> &mdash; Stam fluids + spectral K-M, end-to-end.</li>
       </ol>
     </div>
@@ -85,6 +85,8 @@
       <li><strong>Kubelka &amp; Munk</strong>, 1931. <em>Ein Beitrag zur Optik der Farbanstriche.</em></li>
       <li><strong>Stam</strong>, 1999. <em>Stable Fluids.</em> SIGGRAPH '99.</li>
       <li><strong>Jakob &amp; Hanika</strong>, 2019. <em>A Low-Dimensional Function Space for Efficient Spectral Upsampling.</em> Eurographics.</li>
+      <li><strong>Clavet, Beaudoin &amp; Poulin</strong>, 2005. <em>Particle-based Viscoelastic Fluid Simulation.</em> SCA '05.</li>
+      <li><strong>Hu &amp; Larson</strong>, 2006. <em>Marangoni Effect Reverses Coffee-Ring Depositions.</em> J. Phys. Chem. B 110.</li>
       <li><strong>Deegan et al.</strong>, 1997. <em>Capillary flow as the cause of ring stains from dried liquid drops.</em> Nature 389.</li>
     </ul>
 

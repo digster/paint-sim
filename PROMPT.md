@@ -13,3 +13,7 @@
 ## 2026-12-28 — In-depth analysis
 
 > do an in-depth analysis for any improvements.
+
+## 2026-12-28 — Implement the whole analysis
+
+> Work on everything one after the other.
