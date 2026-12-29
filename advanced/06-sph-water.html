@@ -5,10 +5,16 @@
 <title>A·06 · SPH water — paint-sim</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="../css/site.css">
+<link rel="stylesheet" href="../css/demo.css">
 
 <script src="../lib/core.js"></script>
+<script src="../lib/grid.js"></script>
+<script src="../lib/pointer.js"></script>
+<script src="../lib/controls.js"></script>
+<script src="../lib/source_view.js"></script>
 <script src="../lib/sidebar.js"></script>
 <script src="../lib/advanced/caps.js"></script>
+<script src="../lib/advanced/sph.js"></script>
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
@@ -31,20 +37,43 @@
 
     <h2>The kernel-summation idea</h2>
     <p>
-      Each particle <em>i</em> has position <code>r<sub>i</sub></code>,
-      velocity <code>v<sub>i</sub></code>, and mass <code>m</code>.
-      Density at <em>i</em> is the sum of contributions from neighbours
-      within the kernel radius <em>h</em>:
+      Each particle has a position and a velocity. Its density is a weighted
+      count of the neighbours within the kernel radius <em>h</em>; close ones
+      count more:
     </p>
     <div class="formula">
-      ρ<sub>i</sub> = Σ<sub>j</sub> m · W(|r<sub>i</sub> − r<sub>j</sub>|, h)
+      ρ<sub>i</sub> = Σ<sub>j</sub> (1 − r<sub>ij</sub>/h)²
     </div>
     <p>
-      Pressure forces, viscosity forces, and external forces (gravity,
-      surface tension) follow from gradients of this density field. The
-      classic kernel choices are Müller (2003): a poly6 kernel for
-      density, a spiky kernel for pressure gradients, and a viscosity
-      kernel.
+      Water does not like being compressed, so a particle in a crowd should be
+      pushed out and one in a gap pulled in. Textbook SPH (Müller 2003) turns
+      density into pressure, pressure into force, and integrates. It works, but
+      stiff water needs tiny time steps or the drop explodes.
+    </p>
+
+    <h2>Moving positions instead of applying forces</h2>
+    <p>
+      We use the variant by Clavet, Beaudoin and Poulin (2005). Let every
+      particle fly to where it wants to go, then shuffle them until the
+      densities look right, and only then ask how fast each one moved:
+    </p>
+    <ol>
+      <li><strong>Forces</strong>: gravity, plus viscosity between neighbours that approach each other.</li>
+      <li><strong>Predict</strong>: <code>x += v·dt</code>.</li>
+      <li><strong>Relax</strong>: too dense, push neighbours apart; too sparse, pull them together. A second, sharper "near density" stops particles from sitting on top of each other.</li>
+      <li><strong>Measure</strong>: <code>v = (x − x<sub>old</sub>) / dt</code>.</li>
+    </ol>
+    <p>
+      The pull in step 3 has a lovely side effect. A particle at the surface has
+      neighbours on one side only, so it gets drawn inward. That is surface
+      tension, and nobody had to program it.
+    </p>
+
+    <h2>Finding neighbours</h2>
+    <p>
+      Comparing every pair of 1,000 particles means half a million distances per
+      pass. Sort the particles into square bins of size <em>h</em> first, and
+      each one only needs to look into its own bin and the eight around it.
     </p>
 
     <h2>Why bring SPH into a watercolour sim?</h2>
@@ -53,24 +82,188 @@
       <li>For the moment a brush touches paper before the paint has spread. The "loaded brush head" is a finite blob with momentum.</li>
     </ul>
 
-    <h2>The compute pipeline</h2>
-    <ol>
-      <li><strong>Spatial hash</strong> bucket particles by cell (cell size = <em>h</em>). Compute pass.</li>
-      <li><strong>Density</strong> pass: each particle reads its bucket + 8 neighbours, sums kernel contributions.</li>
-      <li><strong>Force</strong> pass: pressure (from density gradient), viscosity, gravity, surface tension.</li>
-      <li><strong>Integrate</strong> with leapfrog: v<sub>n+½</sub>, x<sub>n+1</sub>, v<sub>n+1</sub>.</li>
-      <li><strong>Render</strong> via screen-space metaballs (Müller 2003) or a simple particle splat.</li>
-    </ol>
-
-    <h2>Where this lands in the architecture</h2>
+    <h2>The demo: drops hitting paper</h2>
     <p>
-      The CPU reference lives in <code>lib/advanced/sph.js</code> (planned).
-      The GPU pipeline uses WebGPU storage buffers for particle state
-      and indirect dispatch for the per-bucket density + force kernels.
-      Coupling to the watercolour sim happens at the brush stamp: when
-      a stroke touches the page, we sample the SPH droplet's mass and
-      velocity into the grid <code>water</code> and <code>(u,v)</code>
-      fields, then evolve the grid for the rest of the frame.
+      This is a side view. Click anywhere to let a drop fall; drag to throw it.
+      Water that touches the paper is slowly soaked up.
+    </p>
+
+    <div class="demo">
+      <div class="demo-stage">
+        <canvas id="c" width="640" height="400" role="img" aria-label="Side view of a sheet of paper: click to drop water on it"></canvas>
+        <div class="demo-hud" id="hud"></div>
+        <div class="demo-controls" id="ctrls"></div>
+      </div>
+      <div class="demo-source-panel" id="src"></div>
+    </div>
+
+    <script type="text/plain" id="demo-a06">
+      const PS = ctx.PS;
+      const c = ctx.canvas;
+      const cx = c.getContext('2d');
+      const hud = document.getElementById('hud');
+
+      const W = 640, H = 360;               // the box; the paper lies below it
+      const q = { gravity: 350, stiffness: 600, viscosity: 0.2, soak: 0.4 };
+      let dropSize = 34, view = 'water';
+
+      const sph = PS.sph.create({ w: W, h: H, radius: 14, max: 1200 });
+      const wet = new Float32Array(W / 4), wetTmp = new Float32Array(W / 4);   // moisture along the paper
+      const rnd = PS.rng(5);
+
+      // ----- controls ---------------------------------------------------------
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'drop size', min: 10, max: 60, step: 1, value: dropSize,
+        format: function (v) { return v.toFixed(0) + ' px'; },
+        onChange: function (v) { dropSize = v; }
+      });
+      function slider(label, key, min, max, step) {
+        PS.controls.slider(ctx.controlsEl, {
+          label: label, min: min, max: max, step: step, value: q[key],
+          onChange: function (v) { q[key] = v; }
+        });
+      }
+      slider('gravity', 'gravity', 0, 1500, 10);
+      slider('stiffness', 'stiffness', 50, 1200, 10);
+      slider('viscosity', 'viscosity', 0, 1, 0.01);
+      slider('absorbency of the paper', 'soak', 0, 4, 0.05);
+      PS.controls.select(ctx.controlsEl, {
+        label: 'show',
+        options: [{ label: 'water surface', value: 'water' }, { label: 'particles', value: 'dots' }],
+        value: view, onChange: function (v) { view = v; }
+      });
+      PS.controls.button(ctx.controlsEl, {
+        label: 'clear', primary: true, onClick: function () { sph.n = 0; wet.fill(0); }
+      });
+
+      // ----- input: press to aim, release to let go ----------------------------
+      let aim = null;
+      PS.pointer.attach(c, {
+        w: c.width, h: c.height,
+        down: function (pt) { aim = { x0: pt.x, y0: pt.y, x: pt.x, y: pt.y }; },
+        move: function (pt) { aim.x = pt.x; aim.y = pt.y; },
+        up: function () {
+          PS.sph.addDrop(sph, aim.x0, Math.min(aim.y0, H - dropSize), dropSize,
+            (aim.x - aim.x0) * 4, (aim.y - aim.y0) * 4);
+          aim = null;
+        }
+      });
+      PS.sph.addDrop(sph, 320, 110, 46, 0, 0);
+
+      // ----- soaking ------------------------------------------------------------
+      // A particle lying on the paper is absorbed at a random moment. The drier
+      // the paper underneath, the sooner.
+      function soak(dt) {
+        for (let i = sph.n - 1; i >= 0; i--) {
+          if (sph.y[i] < H - 3) continue;
+          const cell = PS.clamp((sph.x[i] / 4) | 0, 0, wet.length - 1);
+          if (rnd() < q.soak * dt * Math.max(0, 1 - wet[cell])) {
+            wet[cell] += 0.5;
+            PS.sph.remove(sph, i);
+          }
+        }
+        // Capillary spread along the sheet, and slow drying.
+        for (let i = 0; i < wet.length; i++) {
+          const l = wet[Math.max(0, i - 1)], r = wet[Math.min(wet.length - 1, i + 1)];
+          wetTmp[i] = Math.max(0, wet[i] + 0.2 * (l + r - 2 * wet[i]) - 0.02 * dt);
+        }
+        wet.set(wetTmp);
+      }
+
+      // ----- drawing --------------------------------------------------------------
+      // Water surface: add up a soft blob per particle on a coarse grid and call
+      // everything above a threshold "inside". Neighbouring blobs merge, which is
+      // the old "metaballs" trick.
+      const gw = W / 2, gh = H / 2;
+      const field = new Float32Array(gw * gh);
+      const small = document.createElement('canvas');
+      small.width = gw; small.height = gh;
+      const smallCx = small.getContext('2d'), image = smallCx.createImageData(gw, gh);
+      function drawWater() {
+        field.fill(0);
+        const r = 7.5;
+        for (let i = 0; i < sph.n; i++) {
+          const px = sph.x[i] / 2, py = sph.y[i] / 2;
+          for (let y = Math.max(0, Math.ceil(py - r)); y <= Math.min(gh - 1, py + r); y++) {
+            for (let x = Math.max(0, Math.ceil(px - r)); x <= Math.min(gw - 1, px + r); x++) {
+              const d2 = ((x - px) * (x - px) + (y - py) * (y - py)) / (r * r);
+              if (d2 < 1) field[y * gw + x] += (1 - d2) * (1 - d2);
+            }
+          }
+        }
+        for (let i = 0; i < field.length; i++) {
+          const v = field[i];
+          const edge = PS.smoothstep(0.55, 0.75, v), core = PS.smoothstep(0.75, 1.6, v);
+          image.data[4 * i] = 60 - 30 * core + 60 * (1 - core);
+          image.data[4 * i + 1] = 120 + 50 * (1 - core);
+          image.data[4 * i + 2] = 190 + 25 * (1 - core);
+          image.data[4 * i + 3] = 235 * edge;
+        }
+        smallCx.putImageData(image, 0, 0);
+        cx.imageSmoothingEnabled = true;
+        cx.drawImage(small, 0, 0, W, H);
+      }
+      function draw() {
+        cx.fillStyle = '#fbf8f0';
+        cx.fillRect(0, 0, c.width, c.height);
+        // The sheet, darker where it is wet.
+        cx.fillStyle = '#e9e1cd';
+        cx.fillRect(0, H, c.width, c.height - H);
+        for (let i = 0; i < wet.length; i++) {
+          if (wet[i] < 0.004) continue;
+          const depth = Math.min(1, wet[i]);
+          cx.fillStyle = 'rgba(43,108,176,' + (0.12 + 0.5 * depth) + ')';
+          cx.fillRect(i * 4, H, 4, 6 + (c.height - H - 6) * depth);
+        }
+        if (view === 'water') drawWater();
+        else {
+          for (let i = 0; i < sph.n; i++) {
+            // Colour by crowding: pale at the surface, dark inside.
+            const k = PS.clamp(sph.density[i] / 4, 0, 1);
+            cx.fillStyle = 'rgb(' + (150 - 120 * k | 0) + ',' + (190 - 90 * k | 0) + ',' + (225 - 45 * k | 0) + ')';
+            cx.beginPath();
+            cx.arc(sph.x[i], sph.y[i], 3, 0, PS.TAU);
+            cx.fill();
+          }
+        }
+        if (aim) {
+          cx.strokeStyle = 'rgba(31,32,38,0.6)';
+          cx.beginPath();
+          cx.arc(aim.x0, aim.y0, dropSize, 0, PS.TAU);
+          cx.moveTo(aim.x0, aim.y0);
+          cx.lineTo(aim.x, aim.y);
+          cx.stroke();
+        }
+      }
+
+      PS.raf(function (dt) {
+        dt = Math.min(dt, 1 / 60);
+        // Two half steps: fast drops would otherwise tunnel into each other.
+        const t = performance.now();
+        for (let k = 0; k < 2; k++) PS.sph.step(sph, Object.assign({ dt: dt / 2 }, q));
+        const ms = performance.now() - t;
+        soak(dt);
+        draw();
+        hud.textContent = sph.n + ' particles · ' + ms.toFixed(1) + ' ms per frame';
+        return sph.n > 0 || aim !== null || PS.grid.anyAbove(wet, 0);
+      }, c);
+    </script>
+
+    <h2>Things to try</h2>
+    <ul>
+      <li>Set gravity to 0 and add a few drops side by side. They merge and pull themselves into a round blob.</li>
+      <li>Set absorbency to 0. The water spreads into a puddle and stays, like a wash on glass.</li>
+      <li>Switch to "particles". The pale ones sit at the surface and have few neighbours. That lopsidedness is what pulls the surface tight.</li>
+      <li>Turn viscosity up to 1 and throw a drop. Honey instead of water.</li>
+    </ul>
+
+    <h2>Coupling it to the painting</h2>
+    <p>
+      In a full painting engine SPH would live at the brush tip. When a particle
+      touches the page, its mass goes into the grid's <code>water</code> field
+      and its velocity into <code>(u, v)</code>; from there the film simulation
+      takes over. The demo does a one-dimensional version of exactly that with
+      the moisture in the sheet.
     </p>
 
     <div class="callout">
@@ -86,7 +279,16 @@
   PS.sidebar.inject('a06');
   PS.sidebar.installChapterNav('a06');
   PS.advanced.selectBackend().then(function (info) {
-    PS.advanced.banner(document.getElementById('capsBanner'), info);
+    PS.advanced.banner(document.getElementById('capsBanner'), info, 'the CPU');
+  });
+  PS.sourceView.mount({
+    scriptId: 'demo-a06',
+    panelEl: document.getElementById('src'),
+    ctx: {
+      canvas: document.getElementById('c'),
+      controlsEl: document.getElementById('ctrls'),
+      PS: window.PS
+    }
   });
 </script>
 </body>
