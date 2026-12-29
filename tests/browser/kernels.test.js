@@ -45,7 +45,7 @@ test('GLSL diffusion kernel agrees with the CPU reference', { skip: SKIP }, asyn
       const prog = PS.gl.compile(gl, PS.gl.VS, window.PS_SHADER.paper_diffuse_aniso_glsl);
       const u = (n) => gl.getUniformLocation(prog, n);
       gl.useProgram(prog); gl.viewport(0, 0, W, H);
-      gl.uniform1i(u('u_conc'), 0); gl.uniform1i(u('u_fibre'), 1); gl.uniform2f(u('u_texel'), 1 / W, 1 / H);
+      gl.uniform1i(u('u_conc'), 0); gl.uniform1i(u('u_fibre'), 1);
       gl.uniform1f(u('u_d_par'), dPar); gl.uniform1f(u('u_d_per'), dPer); gl.uniform1f(u('u_dt'), dt);
       for (let s = 0; s < STEPS; s++) {
         gl.bindFramebuffer(gl.FRAMEBUFFER, pp.writeFBO);

@@ -73,3 +73,15 @@ test('anisotropic diffusion stays bounded at every slider setting', () => {
     if (dPar === dPer) assert.ok(Math.abs(sum(src) - 1) < 1e-3);
   }
 });
+
+test('ink is conserved where the fibres curve', () => {
+  const n = 64, fibre = new Float32Array(n * n * 2);
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const a = Math.sin(x * 0.11) * 1.2 + Math.cos(y * 0.1) * 1.3;
+    fibre[2 * (y * n + x)] = Math.cos(a); fibre[2 * (y * n + x) + 1] = Math.sin(a);
+  }
+  let src = new Float32Array(n * n), dst = new Float32Array(n * n);
+  for (let y = 25; y < 35; y++) for (let x = 20; x < 30; x++) src[y * n + x] = 1;
+  for (let k = 0; k < 400; k++) { PS.aniso.step(src, dst, fibre, n, n, 0.85, 0.04, 0.45); [src, dst] = [dst, src]; }
+  assert.ok(Math.abs(sum(src) / 100 - 1) < 1e-3, `ink left: ${sum(src)}%`);
+});

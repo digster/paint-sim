@@ -21,7 +21,8 @@ for (const dir of ['wgsl', 'glsl']) {
     // comment that sits above it out of the way.
     const v = text.indexOf('#version');
     if (v > 0) text = text.slice(v);
-    if (/[`\\]|\$\{/.test(text)) throw new Error(file + ': backticks, backslashes and ${ would break the wrapper');
+    // The text ends up inside a template literal.
+    text = text.replace(/[`\\]|\$\{/g, (m) => '\\' + m);
     const name = path.basename(file).replace(/\.\w+$/, '') + (dir === 'glsl' ? '_glsl' : '');
     fs.writeFileSync(path.join(ROOT, dir, file + '.js'),
       `/* Generated from ${file} by tools/wrap_shaders.js; edit that file instead. */\n`

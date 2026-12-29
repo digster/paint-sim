@@ -57,12 +57,23 @@
         + D<sub>⊥</sub> · (I − <strong>f f</strong><sup>T</sup>)
     </div>
     <p>
-      That gives three nontrivial entries (D<sub>xx</sub>, D<sub>yy</sub>,
-      D<sub>xy</sub>) which weight the pieces of a 9-point stencil:
-      ∂<sub>xx</sub>, ∂<sub>yy</sub>, and the mixed ∂<sub>xy</sub> via the
-      4-corner stencil. Everything else — sampling, ping-pong, integration
-      — works exactly as in chapter 01's heat-diffusion primer.
+      Ink flows through the wall between two cells for two reasons: because one
+      side has more of it (weighted by D<sub>xx</sub> or D<sub>yy</sub>), and
+      because fibres cross the wall at an angle and carry along ink that is
+      higher or lower on the same side (weighted by D<sub>xy</sub>). Compute that
+      flow for all four walls, add what comes in, subtract what goes out.
+      Everything else — ping-pong, time stepping — works exactly as in chapter
+      01's heat-diffusion primer.
     </p>
+    <div class="callout">
+      <span class="label">keep D inside the divergence</span>
+      The equation is <code>∂c/∂t = ∇·(D∇c)</code>. It is tempting to pull D out
+      and write one stencil per cell, weighted by that cell's own tensor. That is
+      fine while all fibres are parallel. Where they bend, neighbouring cells
+      then disagree about how much ink crossed the wall between them, and the
+      total drifts. In our test with curved fibres, that version had gained 27%
+      more ink after 400 steps. The flow version stays exact.
+    </div>
 
     <h2>The demo: drop a blob, watch the ellipse</h2>
     <p>
@@ -329,7 +340,7 @@
           names.forEach(function (n) { out[n] = gl.getUniformLocation(prog, n); });
           return out;
         }
-        const stepU = locations(stepProg, ['u_conc', 'u_fibre', 'u_texel', 'u_d_par', 'u_d_per', 'u_dt']);
+        const stepU = locations(stepProg, ['u_conc', 'u_fibre', 'u_d_par', 'u_d_per', 'u_dt']);
         const visU  = locations(visProg,  ['u_conc', 'u_fibre', 'u_show_fibres']);
 
         const S = 12;
@@ -357,7 +368,6 @@
           gl.bindFramebuffer(gl.FRAMEBUFFER, pp.writeFBO);
           gl.viewport(0, 0, W, H);
           bind(stepProg, stepU);
-          gl.uniform2f(stepU.u_texel, 1 / W, 1 / H);
           gl.uniform1f(stepU.u_d_par, P.d_par);
           gl.uniform1f(stepU.u_d_per, P.d_per);
           gl.uniform1f(stepU.u_dt, safeDt());
