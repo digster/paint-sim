@@ -64,6 +64,7 @@
   pointer-events: none;
   letter-spacing: 0.02em;
 }
+.demo-hud:empty { display: none; }
 .demo-hud.right { left: auto; right: 8px; }
 
 /* Outline of the brush, moved by lib/paint_ui.js. Two strokes, one light and one

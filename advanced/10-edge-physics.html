@@ -5,10 +5,22 @@
 <title>A·10 · Edge physics — paint-sim</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="../css/site.css">
+<link rel="stylesheet" href="../css/demo.css">
 
 <script src="../lib/core.js"></script>
+<script src="../lib/color.js"></script>
+<script src="../lib/km.js"></script>
+<script src="../lib/pigments.js"></script>
+<script src="../lib/grid.js"></script>
+<script src="../lib/paper.js"></script>
+<script src="../lib/brush.js"></script>
+<script src="../lib/pointer.js"></script>
+<script src="../lib/render.js"></script>
+<script src="../lib/controls.js"></script>
+<script src="../lib/source_view.js"></script>
 <script src="../lib/sidebar.js"></script>
 <script src="../lib/advanced/caps.js"></script>
+<script src="../lib/advanced/coffee_ring.js"></script>
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
@@ -22,64 +34,214 @@
     <div id="capsBanner"></div>
 
     <p>
-      In the foundational track we got the dark-edge halo by applying an
-      <em>ad hoc</em> "outward velocity" proportional to the negative
-      water gradient. It works, and it's cheap, but it's a phenomenological
-      shortcut. The real physics is two coupled effects:
+      In the foundational track we got the dark rim by pushing pigment down the
+      slope of the water surface. It looks right, and it is a shortcut. This
+      chapter is about what actually happens. Spill some coffee, let it dry, and
+      you get a ring instead of a spot. Robert Deegan and colleagues worked out
+      why in 1997, and a wash of watercolour does the same.
     </p>
+
+    <h2>The coffee ring</h2>
     <ol>
-      <li><strong>Capillary outward flow.</strong> The perimeter of a wet stroke evaporates faster (more surface area per unit mass). To replace the lost water, fluid is pulled from the wetter interior toward the perimeter.</li>
-      <li><strong>Marangoni flow.</strong> Surface tension depends on temperature and on dissolved-substance concentration. A gradient of either drives a flow along the surface. In a drying watercolour patch, the perimeter is cooler (evaporation cools) <em>and</em> more concentrated, both of which push fluid outward.</li>
+      <li><strong>The edge is pinned.</strong> Paper is rough, so the outline of the puddle stays where it is while it dries.</li>
+      <li><strong>Water evaporates everywhere</strong>, and fastest at the thin edge, where vapour can escape sideways.</li>
+      <li><strong>But the edge cannot retreat.</strong> So water has to flow outward from the middle to replace what the edge loses, and it brings the pigment along.</li>
     </ol>
 
-    <h2>Modelling Marangoni</h2>
+    <h2>Getting the flow for free</h2>
     <p>
-      Add a force term proportional to the negative gradient of the
-      surface tension <em>σ</em>:
+      We don't need to simulate that flow step by step, because surface tension
+      dictates the shape of the puddle at any moment. It is the shape of a soap
+      skin stretched over the outline:
     </p>
     <div class="formula">
-      F<sub>Marangoni</sub> = ∇σ&nbsp;&nbsp;at the surface
+      ∇²s = −1 inside the outline,&nbsp;&nbsp;s = 0 on it&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;depth h = V(t) · s
     </div>
     <p>
-      For a watercolour sim we treat <em>σ</em> as a function of pigment
-      concentration <em>c</em> — higher <em>c</em>, lower <em>σ</em>.
-      Then <code>∇σ ∝ −∇c</code>, and the Marangoni force points from
-      low-concentration cells (wet interior) toward high-concentration
-      cells (drying edge). Pigment carried along that flow piles up at
-      the perimeter — the coffee-ring effect.
-    </p>
-
-    <h2>The coffee-ring</h2>
-    <p>
-      The eponymous effect (Deegan et al. 1997): when a coffee drop dries
-      on a flat surface, it leaves a ring of dark pigment along the
-      perimeter rather than a uniform stain. Watercolour halos are the
-      same physics. Once you add the Marangoni term, the simulation
-      reproduces it without any extra hand-tuned parameters.
-    </p>
-
-    <h2>Where it lives in the pipeline</h2>
-    <p>
-      In the WGSL shallow-water shader, after the gravity + ∇H force
-      and before viscosity damping:
+      Only the volume V shrinks. Now do the bookkeeping for one cell. Evaporation
+      takes a share J, while the shrinking shape only accounts for a share s.
+      The difference must come from the neighbours:
     </p>
     <div class="formula">
-      let dC = (concentration_neighbours minus self) * 0.5;<br>
-      v_new += marangoni_strength * dC * dt;
+      ∇·q = E · (s − J),&nbsp;&nbsp;&nbsp;&nbsp;velocity = q / h
     </div>
     <p>
-      <code>marangoni_strength</code> is exposed as a slider so the user
-      can A/B with the foundational halo trick.
+      That is another Poisson equation, the same kind chapter 04 solves for
+      pressure. Both are solved once per outline. After that, each step just moves
+      pigment. Look at the last term: as the puddle dries, h goes to zero and the
+      velocity shoots up. Researchers call it the "rush hour", and it builds much
+      of the ring in the last moments.
     </p>
+
+    <h2>Marangoni flow works against it</h2>
+    <p>
+      Pigment and gum arabic lower the surface tension of water. Where they pile
+      up, the surface pulls less than elsewhere, so it gets dragged toward the
+      clearer water: from the crowded edge back to the middle.
+    </p>
+    <div class="formula">
+      surface force = ∇σ,&nbsp;&nbsp;&nbsp;σ falls with concentration c&nbsp;&nbsp;&nbsp;⇒&nbsp;&nbsp;&nbsp;flow runs from high c to low c
+    </div>
+    <p>
+      So Marangoni flow does not make the ring. It <em>stirs</em> the drop and
+      weakens it. Hu and Larson showed in 2006 that strong Marangoni flow removes
+      the ring altogether. Painters use this too: a drop of ox gall changes the
+      surface tension and with it how a wash dries.
+    </p>
+
+    <h2>The demo</h2>
+    <p>
+      Paint a puddle of any shape, then let it dry. The graph shows how much
+      pigment ends up at which distance from the edge.
+    </p>
+
+    <div class="demo">
+      <div class="demo-stage">
+        <canvas id="c" width="640" height="480" role="img" aria-label="Drying puddle: drag to paint its outline, then watch pigment collect at the edge"></canvas>
+        <div class="demo-hud" id="hud"></div>
+        <div class="demo-controls" id="ctrls"></div>
+      </div>
+      <div class="demo-source-panel" id="src"></div>
+    </div>
+
+    <script type="text/plain" id="demo-a10">
+      const PS = ctx.PS;
+      const c = ctx.canvas;
+      const cx = c.getContext('2d');
+      const hud = document.getElementById('hud');
+
+      const W = 213, H = 120;                 // sim grid; shown at 3x, graph below
+      let edge = 1, marangoni = 0, rate = 0.12, pigIdx = 4;
+      const drop = PS.coffeeRing.create(W, H);
+      const mask = new Uint8Array(W * H);
+      const paper = PS.paper.generate(W, H, { type: 'hot-press', seed: 3, baseFreq: 0.12 });
+      let painting = false;
+
+      // Distance of each cell to the outline, for the graph: peel the shape like
+      // an onion, one ring of cells at a time.
+      const depthIn = new Uint8Array(W * H);
+      function measureDepth() {
+        depthIn.fill(0);
+        let layer = [];
+        for (let i = 0; i < W * H; i++) if (drop.mask[i]) layer.push(i);
+        const inside = drop.mask.slice();
+        for (let d = 1; layer.length; d++) {
+          const rim = layer.filter(function (i) {
+            return !inside[i - 1] || !inside[i + 1] || !inside[i - W] || !inside[i + W];
+          });
+          rim.forEach(function (i) { inside[i] = 0; depthIn[i] = d; });
+          layer = layer.filter(function (i) { return inside[i]; });
+        }
+      }
+
+      function wetAgain() {
+        PS.coffeeRing.setShape(drop, mask);
+        PS.coffeeRing.prepare(drop, edge);
+        PS.coffeeRing.fill(drop, 1, 0.5);
+        measureDepth();
+      }
+      function disc(x, y, r) {
+        for (let yy = Math.max(1, y - r | 0); yy <= Math.min(H - 2, y + r); yy++) {
+          for (let xx = Math.max(1, x - r | 0); xx <= Math.min(W - 2, x + r); xx++) {
+            if (Math.hypot(xx - x, yy - y) <= r) mask[yy * W + xx] = 1;
+          }
+        }
+      }
+      disc(60, 60, 42);
+      disc(150, 48, 26);
+      disc(165, 70, 22);
+      wetAgain();
+
+      // ----- controls ---------------------------------------------------------
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'faster drying at the edge', min: 0, max: 1, step: 0.05, value: edge,
+        onChange: function (v) { edge = v; PS.coffeeRing.prepare(drop, edge); }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'Marangoni flow', min: 0, max: 1, step: 0.02, value: marangoni,
+        onChange: function (v) { marangoni = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'drying speed', min: 0.02, max: 0.4, step: 0.01, value: rate,
+        onChange: function (v) { rate = v; }
+      });
+      PS.controls.pigments(ctx.controlsEl, {
+        selectedIndex: pigIdx, onPick: function (i) { pigIdx = i; }
+      });
+      PS.controls.button(ctx.controlsEl, { label: 'wet again', primary: true, onClick: wetAgain });
+
+      // ----- input: painting defines the outline --------------------------------
+      const stroke = PS.brush.createStroke({ stamp: function (p) { disc(p.x, p.y, p.radius); } });
+      PS.pointer.attach(c, {
+        w: W, h: c.height / 3,
+        down: function (pt) { painting = true; mask.fill(0); stroke.begin(pt, { radius: 14 }); },
+        move: function (pt) { stroke.extend(pt, { radius: 14 }); },
+        up: function () { stroke.end(); painting = false; wetAgain(); }
+      });
+
+      // ----- drawing ----------------------------------------------------------
+      const small = document.createElement('canvas');
+      small.width = W; small.height = H;
+      const smallCx = small.getContext('2d'), image = smallCx.createImageData(W, H);
+      const none = PS.grid.create(W, H), outline = PS.grid.create(W, H);
+      function draw() {
+        let pigment = drop.pigment;
+        if (painting) {                       // show the outline as it is drawn
+          for (let i = 0; i < W * H; i++) outline[i] = mask[i] * 0.3;
+          pigment = outline;
+        }
+        PS.render.composite({
+          paper: paper, w: W, h: H, water: painting ? none : drop.height(),
+          layers: [{ pigment: PS.pigments.LIST[pigIdx], suspended: pigment, deposited: none }]
+        }, image);
+        smallCx.putImageData(image, 0, 0);
+        cx.imageSmoothingEnabled = true;
+        cx.drawImage(small, 0, 0, W * 3, H * 3);
+
+        // Graph: mean pigment by distance from the edge.
+        const top = H * 3, sum = new Float64Array(64), n = new Uint16Array(64);
+        for (let i = 0; i < W * H; i++) {
+          if (depthIn[i] && depthIn[i] < 64) { sum[depthIn[i]] += drop.pigment[i]; n[depthIn[i]]++; }
+        }
+        cx.fillStyle = '#f4eedc';
+        cx.fillRect(0, top, c.width, c.height - top);
+        cx.fillStyle = PS.color.rgbToHex(PS.pigments.swatch(PS.pigments.LIST[pigIdx]));
+        for (let d = 1; d < 48 && n[d] > 8; d++) {
+          const v = Math.min(86, 34 * sum[d] / n[d]);
+          cx.fillRect(20 + (d - 1) * 12, c.height - 20 - v, 10, v);
+        }
+        cx.fillStyle = '#1f2026';
+        cx.font = '12px -apple-system, sans-serif';
+        cx.fillText('edge', 20, c.height - 5);
+        cx.fillText('→ toward the middle', 60, c.height - 5);
+        cx.fillText('pigment', 580, top + 16);
+      }
+
+      PS.raf(function (dt) {
+        const wet = !painting && PS.coffeeRing.step(drop, Math.min(dt, 1 / 30), { rate: rate, marangoni: marangoni });
+        draw();
+        hud.textContent = painting ? 'painting the outline'
+          : wet ? 'water left: ' + (100 * drop.volume).toFixed(0) + '%' : 'dry';
+        return painting || wet;
+      }, c);
+    </script>
+
+    <h2>Things to try</h2>
+    <ul>
+      <li>Watch the graph. It starts high in the middle, then the bars at the edge shoot up while the last few percent of water disappear. That's the rush hour.</li>
+      <li>Set "faster drying at the edge" to 0 and wet it again. There is still a ring, only weaker. Pinning alone is enough.</li>
+      <li>Raise Marangoni flow and wet it again. The ring gets fainter, and at 1 only a hint of it is left around a nearly even stain.</li>
+      <li>Paint a long, thin shape and a wide one. The wide one has more pigment to send to each bit of its edge, so its rim is darker.</li>
+    </ul>
 
     <div class="callout">
-      <span class="label">why this is the "right" edge model</span>
-      Foundational chapter 09 added an outward velocity <em>regardless</em>
-      of pigment concentration. That looks like edge darkening, but it
-      can't reproduce the dependence on pigment density (more concentrated
-      paint → stronger ring), nor the coffee-ring profile (peak right
-      at the perimeter, not a soft halo). The Marangoni term gives both
-      for free.
+      <span class="label">so was the shortcut wrong?</span>
+      The foundational trick moves pigment outward, stops it at the waterline and
+      speeds up as the film gets thin. Those are the right three ingredients. What
+      it lacks is the bookkeeping: here the flow is exactly as strong as the lost
+      water demands, so there is no strength slider to tune. The price is that
+      this version needs a fixed outline, and a painting's outline never stops
+      changing.
     </div>
   </main>
 </div>
@@ -88,7 +250,16 @@
   PS.sidebar.inject('a10');
   PS.sidebar.installChapterNav('a10');
   PS.advanced.selectBackend().then(function (info) {
-    PS.advanced.banner(document.getElementById('capsBanner'), info);
+    PS.advanced.banner(document.getElementById('capsBanner'), info, 'the CPU');
+  });
+  PS.sourceView.mount({
+    scriptId: 'demo-a10',
+    panelEl: document.getElementById('src'),
+    ctx: {
+      canvas: document.getElementById('c'),
+      controlsEl: document.getElementById('ctrls'),
+      PS: window.PS
+    }
   });
 </script>
 </body>

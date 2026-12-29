@@ -5,10 +5,26 @@
 <title>A·09 · Multi-layer pigment — paint-sim</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="../css/site.css">
+<link rel="stylesheet" href="../css/demo.css">
 
 <script src="../lib/core.js"></script>
+<script src="../lib/color.js"></script>
+<script src="../lib/km.js"></script>
+<script src="../lib/pigments.js"></script>
+<script src="../lib/grid.js"></script>
+<script src="../lib/paper.js"></script>
+<script src="../lib/brush.js"></script>
+<script src="../lib/pointer.js"></script>
+<script src="../lib/render.js"></script>
+<script src="../lib/controls.js"></script>
+<script src="../lib/source_view.js"></script>
 <script src="../lib/sidebar.js"></script>
+<script src="../assets/cie1931_cmf.json.js"></script>
+<script src="../assets/spectral_pigments.json.js"></script>
 <script src="../lib/advanced/caps.js"></script>
+<script src="../lib/advanced/spectral.js"></script>
+<script src="../lib/advanced/spectral_km.js"></script>
+<script src="../lib/advanced/glaze.js"></script>
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
@@ -17,62 +33,272 @@
 
   <main class="content" id="main" tabindex="-1">
     <h1>Multi-layer pigment</h1>
-    <p class="subtitle">Advanced 09 · Glaze stacks, lifting, granulation as 3D height</p>
+    <p class="subtitle">Advanced 09 · Glaze stacks, lifting, granulation on dried paint</p>
 
     <div id="capsBanner"></div>
 
     <p>
-      In the foundational track each pigment kept a single
-      <code>(suspended, deposited)</code> pair, and the renderer
-      composited them in palette order. That works visually but isn't
-      how real glazing — "layered transparent washes" — actually
-      behaves. In real life, an underlying dry layer affects the new
-      wet layer in ways that depend on the order they were applied,
-      because the new wet wash can re-lift dried pigment from below.
+      The paint apps mix all pigments in a cell into one layer. That is right for
+      paint that is wet at the same time: it gets stirred. But watercolourists
+      also <strong>glaze</strong>. They let a wash dry completely and lay a thin,
+      transparent one on top. Now nothing gets stirred. Light passes through the
+      upper layer, the lower layer, bounces off the paper, and comes back through
+      both.
     </p>
 
-    <h2>Per-cell layer stack</h2>
+    <h2>A stack in every cell</h2>
     <p>
-      Replace <em>per-pigment fields over the whole grid</em> with
-      <em>per-cell stacks of layer entries</em>. Each entry is
-      <code>{pigmentIndex, mass}</code>; the stack length is bounded
-      (e.g., 8 layers/cell) so storage is fixed. The renderer
-      composites the stack from bottom to top using spectral KM.
+      So each cell needs an ordered list instead of a sum. An entry is a pigment,
+      an amount, and the number of the wash it belongs to. Paint from the same
+      wash lands in the same entry; a new wash starts a new one:
     </p>
     <div class="formula">
       cell.stack = [<br>
-      &nbsp;&nbsp;{pigment: 4, mass: 0.6},&nbsp;&nbsp; // first wash<br>
-      &nbsp;&nbsp;{pigment: 2, mass: 0.3},&nbsp;&nbsp; // glaze on top<br>
-      &nbsp;&nbsp;...<br>
+      &nbsp;&nbsp;{ pigment: Hansa Yellow, mass: 0.60, wash: 1 },&nbsp;&nbsp;// on the paper<br>
+      &nbsp;&nbsp;{ pigment: Ultramarine,&nbsp; mass: 0.25, wash: 2 }&nbsp;&nbsp;&nbsp;// on top<br>
       ]
     </div>
-
-    <h2>Lifting works on the top layer first</h2>
     <p>
-      When fresh water arrives, the lifting step pulls mass from the top
-      of the stack proportionally — older, deeper layers are protected
-      somewhat. The chapter-12 paint app's "lifting brush" exposes this
-      directly.
+      To colour it, walk from the bottom to the top. Every layer uses the result
+      so far as its "paper", with the same finite-thickness Kubelka-Munk formula
+      as always. In memory the stacks are flat arrays with room for eight entries
+      per cell. If a ninth arrives, the two lowest are merged, because they are
+      the best hidden.
     </p>
 
-    <h2>Granulation as a 3D height field</h2>
+    <h2>Lifting starts at the top</h2>
     <p>
-      Foundational granulation biased deposition by paper height — a
-      scalar. The advanced version maintains a separate "deposit height"
-      field per cell that grows as more pigment settles. Heavily
-      granulating pigments (Burnt Sienna, Ultramarine) drop their first
-      mass into paper valleys; subsequent mass piles on the existing
-      grains. The deposit-height field then participates in the next
-      flow update — paint can flow <em>around</em> a stubborn raised
-      grain.
+      A clean, damp brush loosens dried paint, and it reaches the upper layer
+      first. What lies below is safe until the layer above it is gone.
     </p>
 
-    <h2>Storage layout (WebGPU)</h2>
+    <h2>Granulation builds on itself</h2>
+    <p>
+      In chapter 09 of the foundations, heavy pigments looked for valleys in the
+      paper. Dried paint has a relief too. Here every deposit raises the surface
+      a little, and the next one looks for the valleys of what is there now. Two
+      granulating washes therefore interlock instead of landing on the same
+      spots.
+    </p>
+
+    <h2>The demo: glaze or stir?</h2>
+    <p>
+      Left: the ordered stack. Right: the very same paint, stirred into one layer
+      per cell. The sheet starts with two washes crossing two others in opposite
+      order. Move the pointer to see the stack underneath it.
+    </p>
+
+    <div class="demo">
+      <div class="demo-stage">
+        <canvas id="c" width="640" height="420" role="img" aria-label="The same painting twice, as glazes on the left and stirred on the right: drag to add a wash"></canvas>
+        <div class="demo-hud" id="hud"></div>
+        <div class="demo-controls" id="ctrls"></div>
+      </div>
+      <div class="demo-source-panel" id="src"></div>
+    </div>
+
+    <script type="text/plain" id="demo-a09">
+      const PS = ctx.PS;
+      const c = ctx.canvas;
+      const cx = c.getContext('2d');
+
+      const N = 128;                       // cells per side; each sheet is 320 x 320 px
+      const palette = PS.spectralKm.LIST;
+      const paper = PS.paper.generate(N, N, { type: 'cold-press', seed: 12, baseFreq: 0.12 });
+      const stack = PS.glaze.create(N, N, palette, paper);
+      const relief = PS.grid.create(N, N);           // height of the dried paint
+
+      let pigIdx = 3, tool = 'wash', load = 0.12, radius = 9, granulation = 1;
+      let wash = 1;                                  // number of the current wash
+
+      // ----- pictures: one per sheet, redrawn only where something changed ----
+      function sheet() {
+        const el = document.createElement('canvas');
+        el.width = el.height = N;
+        const k = el.getContext('2d');
+        return { el: el, cx: k, image: k.createImageData(N, N) };
+      }
+      const glazed = sheet(), stirred = sheet();
+      function colourCells(x0, y0, x1, y1) {
+        for (let y = Math.max(0, y0); y <= Math.min(N - 1, y1); y++) {
+          for (let x = Math.max(0, x0); x <= Math.min(N - 1, x1); x++) {
+            const i = y * N + x;
+            [glazed, stirred].forEach(function (s, k) {
+              const rgb = PS.glaze.colour(stack, i, k === 1);
+              for (let ch = 0; ch < 3; ch++) s.image.data[4 * i + ch] = PS.render.encode(rgb[ch]);
+              s.image.data[4 * i + 3] = 255;
+            });
+          }
+        }
+      }
+
+      // ----- brush: called for every stamp along a stroke ------------------------
+      function stamp(p) {
+        const r = Math.ceil(p.radius), px = Math.round(p.x), py = Math.round(p.y);
+        const pig = PS.pigments.LIST[pigIdx];
+        // What counts is the relief compared with its surroundings: a thick but
+        // even coat has no valleys.
+        let level = 0, cells = 0;
+        for (let y = Math.max(0, py - r); y <= Math.min(N - 1, py + r); y++) {
+          for (let x = Math.max(0, px - r); x <= Math.min(N - 1, px + r); x++) { level += relief[y * N + x]; cells++; }
+        }
+        level /= cells;
+        for (let y = Math.max(0, py - r); y <= Math.min(N - 1, py + r); y++) {
+          for (let x = Math.max(0, px - r); x <= Math.min(N - 1, px + r); x++) {
+            const d = Math.hypot(x - p.x, y - p.y) / p.radius;
+            if (d > 1) continue;
+            const i = y * N + x, soft = 1 - PS.smoothstep(0.6, 1, d);
+            if (tool === 'lift') {
+              relief[i] -= PS.glaze.lift(stack, i, 0.06 * soft);
+              continue;
+            }
+            // Valleys of paper AND dried paint collect more.
+            const height = paper.height[i] + PS.clamp(0.35 * (relief[i] - level), -0.3, 0.3);
+            const bias = Math.max(0, 1 + 2 * (0.5 - height) * pig.granulation * granulation);
+            const amount = p.pigment * soft * bias;
+            PS.glaze.add(stack, i, pigIdx, amount, wash);
+            relief[i] += amount;
+          }
+        }
+        colourCells(px - r, py - r, px + r, py + r);
+      }
+      const stroke = PS.brush.createStroke({ stamp: stamp });
+      function brush() { return { radius: radius, pigment: load, water: 0 }; }
+
+      // ----- the opening picture: same two paints, opposite order -----------------
+      function opening() {
+        const keep = { pigIdx: pigIdx, tool: tool };
+        tool = 'wash';
+        function band(pigment, amount, x0, y0, x1, y1) {
+          pigIdx = pigment;
+          const line = PS.brush.createStroke({ stamp: stamp });
+          const look = { radius: 11, pigment: amount };
+          line.begin({ x: x0, y: y0 }, look);
+          line.extend({ x: x1, y: y1 }, look);
+          wash++;
+        }
+        band(7, 0.9, 14, 32, 114, 32);            // white first ...
+        band(3, 0.10, 40, 12, 40, 116);           // ... then blue across it
+        band(3, 0.10, 88, 12, 88, 116);           // blue first ...
+        band(7, 0.9, 14, 92, 114, 92);            // ... then white across both
+        pigIdx = keep.pigIdx; tool = keep.tool;
+      }
+
+      // ----- controls ---------------------------------------------------------
+      PS.controls.pigments(ctx.controlsEl, {
+        selectedIndex: pigIdx, onPick: function (i) { pigIdx = i; draw(); }
+      });
+      PS.controls.select(ctx.controlsEl, {
+        label: 'tool',
+        options: [{ label: 'lay a wash', value: 'wash' }, { label: 'lift with a damp brush', value: 'lift' }],
+        value: tool, onChange: function (v) { tool = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'strength', min: 0.02, max: 1, step: 0.02, value: load,
+        onChange: function (v) { load = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'brush radius', min: 3, max: 24, step: 1, value: radius,
+        format: function (v) { return v.toFixed(0); }, onChange: function (v) { radius = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'granulation', min: 0, max: 2, step: 0.05, value: granulation,
+        onChange: function (v) { granulation = v; }
+      });
+      PS.controls.button(ctx.controlsEl, {
+        label: 'clear', primary: true, onClick: function () { reset(); draw(); }
+      });
+      PS.controls.button(ctx.controlsEl, {
+        label: 'opening picture', onClick: function () { reset(); opening(); draw(); }
+      });
+      function reset() {
+        PS.glaze.clear(stack);
+        relief.fill(0);
+        wash = 1;
+        colourCells(0, 0, N - 1, N - 1);
+      }
+
+      // ----- drawing ----------------------------------------------------------
+      let at = { x: 40, y: 32 };                      // cell shown in the cross-section
+      function draw() {
+        [glazed, stirred].forEach(function (s, k) {
+          s.cx.putImageData(s.image, 0, 0);
+          cx.imageSmoothingEnabled = true;
+          cx.drawImage(s.el, k * 320, 0, 320, 320);
+        });
+        cx.fillStyle = '#ece5d4';
+        cx.fillRect(319, 0, 2, 320);
+        cx.font = '13px -apple-system, sans-serif';
+        cx.fillStyle = '#1f2026';
+        cx.fillText('glazed, in order', 10, 312);
+        cx.fillText('stirred together', 330, 312);
+        [0, 320].forEach(function (left) {
+          cx.strokeStyle = '#b85a3a';
+          cx.strokeRect(left + at.x * 2.5 - 4, at.y * 2.5 - 4, 10, 10);
+        });
+
+        // Cross-section of one cell, bottom layer lowest.
+        cx.fillStyle = '#f4eedc';
+        cx.fillRect(0, 320, 640, 100);
+        cx.fillStyle = '#1f2026';
+        cx.fillText('stack under the pointer', 10, 340);
+        const layers = PS.glaze.layers(stack, at.y * N + at.x);
+        let y = 404;
+        cx.fillStyle = '#d9d0b8';
+        cx.fillRect(190, y, 150, 10);
+        cx.fillStyle = '#1f2026';
+        cx.font = '11px -apple-system, sans-serif';
+        cx.fillText('paper', 350, y + 9);
+        layers.forEach(function (l) {
+          const high = PS.clamp(9 + 4 * l.mass, 10, 14);      // tall enough for its label
+          y -= high + 1;
+          cx.fillStyle = PS.color.rgbToHex(PS.pigments.swatch(PS.pigments.LIST[l.pigment]));
+          cx.fillRect(190, y, 150, high);
+          cx.fillStyle = '#1f2026';
+          cx.fillText('wash ' + l.wash + ': ' + PS.pigments.LIST[l.pigment].name + ', ' + l.mass.toFixed(2), 350, y + 9);
+        });
+      }
+
+      // ----- input ------------------------------------------------------------
+      // Both sheets show the same scene, so a position on either counts for both.
+      function cell(pt) { return { x: (pt.x % 320) / 2.5, y: pt.y / 2.5, pressure: pt.pressure }; }
+      function show(p) {
+        at = { x: PS.clamp(p.x | 0, 0, N - 1), y: PS.clamp(p.y | 0, 0, N - 1) };
+        draw();
+      }
+      PS.pointer.attach(c, {
+        w: c.width, h: c.height,
+        down: function (pt) { stroke.begin(cell(pt), brush()); show(cell(pt)); },
+        move: function (pt) { stroke.extend(cell(pt), brush()); show(cell(pt)); },
+        // Letting go means the wash is done and dries; the next one lies on top.
+        up: function () { stroke.end(); if (tool === 'wash') wash++; }
+      });
+      c.addEventListener('pointermove', function (e) {
+        if (e.buttons) return;
+        const r = c.getBoundingClientRect();
+        show(cell({ x: (e.clientX - r.left) * c.width / r.width, y: (e.clientY - r.top) * c.height / r.height }));
+      });
+
+      reset();
+      opening();
+      draw();
+    </script>
+
+    <h2>What to look for</h2>
     <ul>
-      <li>One <code>storage_buffer</code> of <code>cell_count * MAX_LAYERS * 2</code> floats: pigment index + mass per slot.</li>
-      <li>One <code>storage_texture</code> for the deposit-height field (R32F).</li>
-      <li>The compositor pass loops the stack per pixel; <code>MAX_LAYERS</code> = 8 keeps the cost bounded.</li>
+      <li>The opening picture uses Titanium White and Ultramarine. On the left, the upper white band lies <em>under</em> the blue and the lower one lies <em>over</em> it: two different pictures. On the right all crossings look alike.</li>
+      <li>Lift at a crossing. The paint on top goes first, and the one below reappears.</li>
+      <li>Now try two transparent pigments, such as Hansa Yellow and Phthalo Blue. The two sheets hardly differ. Order matters when a layer <em>scatters</em>, and transparent paints barely do. That's why the paint apps get away with stirring.</li>
+      <li>Set strength low and lay the same wash five times. Glazing in thin steps builds depth that you can control.</li>
     </ul>
+
+    <div class="callout">
+      <span class="label">cost</span>
+      A stack takes one Kubelka-Munk evaluation per layer instead of one per
+      cell, times 31 bands. This demo has no flow, so it only recolours the cells
+      a stamp touched. In a moving simulation the compositor belongs on the GPU,
+      with the stacks in a storage buffer.
+    </div>
   </main>
 </div>
 
@@ -80,7 +306,16 @@
   PS.sidebar.inject('a09');
   PS.sidebar.installChapterNav('a09');
   PS.advanced.selectBackend().then(function (info) {
-    PS.advanced.banner(document.getElementById('capsBanner'), info);
+    PS.advanced.banner(document.getElementById('capsBanner'), info, 'the CPU');
+  });
+  PS.sourceView.mount({
+    scriptId: 'demo-a09',
+    panelEl: document.getElementById('src'),
+    ctx: {
+      canvas: document.getElementById('c'),
+      controlsEl: document.getElementById('ctrls'),
+      PS: window.PS
+    }
   });
 </script>
 </body>
