@@ -8,8 +8,18 @@
 <link rel="stylesheet" href="../css/demo.css">
 
 <script src="../lib/core.js"></script>
+<script src="../lib/pointer.js"></script>
+<script src="../lib/controls.js"></script>
+<script src="../lib/source_view.js"></script>
 <script src="../lib/sidebar.js"></script>
+<script src="../lib/gl/gl_core.js"></script>
 <script src="../lib/advanced/caps.js"></script>
+<script src="../lib/advanced/gpu_core.js"></script>
+<script src="../lib/advanced/aniso.js"></script>
+<script src="../shaders/wgsl/heat.wgsl.js"></script>
+<script src="../shaders/wgsl/heat_view.wgsl.js"></script>
+<script src="../shaders/glsl/heat.frag.js"></script>
+<script src="../shaders/glsl/heat_view.frag.js"></script>
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
@@ -68,24 +78,243 @@
       — we just dispatch one thread per cell.
     </p>
 
-    <h2>Profiling</h2>
+    <h2>The demo: a hot plate</h2>
     <p>
-      Each advanced chapter that ships a working pass exposes an fps
-      readout. WebGPU also has timestamp queries (when the
-      <code>timestamp-query</code> feature is enabled), but file://-only
-      users sometimes don't get that feature. We rely on
-      <code>performance.now()</code> deltas and the smoothed
-      <code>PS.fps()</code> tracker.
+      Heat diffusion is the "hello world" of GPU simulation: each cell moves a
+      little toward the average of its four neighbours. It is also exactly what
+      water does in paper. Hold the pointer down to heat the plate.
+    </p>
+    <p>
+      The timing covers all steps of one frame, from submitting the work until
+      the GPU reports it finished. Raise the grid size and the steps per frame
+      until it moves, then try the workgroup sizes.
     </p>
 
+    <div class="demo">
+      <div class="demo-stage">
+        <canvas id="c" width="512" height="512" role="img" aria-label="Hot plate: hold to heat it and watch the heat spread"></canvas>
+        <div class="demo-hud" id="hud"></div>
+        <div class="demo-controls" id="ctrls"></div>
+      </div>
+      <div class="demo-source-panel" id="src"></div>
+    </div>
+
+    <script type="text/plain" id="demo-a01">
+      const PS = ctx.PS;
+      const c = ctx.canvas;
+      const hud = document.getElementById('hud');
+
+      const P = { size: 256, steps: 8, wg: 8, tiles: false };
+      const heater = { on: false, x: 0, y: 0 };       // in 0..1 plate units
+      let backend = null;                             // { reset, frame }
+      let ms = 0;
+
+      PS.controls.select(ctx.controlsEl, {
+        label: 'grid',
+        options: [128, 256, 512, 1024].map(function (n) { return { label: n + '²', value: n }; }),
+        value: P.size, onChange: function (v) { P.size = Number(v); if (backend) backend.reset(); }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'steps per frame', min: 1, max: 64, step: 1, value: P.steps,
+        format: function (v) { return v.toFixed(0); },
+        onChange: function (v) { P.steps = v; }
+      });
+      PS.pointer.attach(c, {
+        w: 1, h: 1,
+        down: function (pt) { heater.on = true; heater.x = pt.x; heater.y = pt.y; },
+        move: function (pt) { heater.x = pt.x; heater.y = pt.y; },
+        up: function () { heater.on = false; }
+      });
+      PS.controls.button(ctx.controlsEl, {
+        label: 'cool down', primary: true, onClick: function () { if (backend) backend.reset(); }
+      });
+
+      // ---- WebGPU: compute shader ----------------------------------------------
+      function webgpu(info) {
+        const G = PS.gpu, gpu = G.init(c, info), device = gpu.device;
+        const step = G.module(device, window.PS_SHADER.heat);
+        const view = G.renderPipeline(device, window.PS_SHADER.heat_view, gpu.format).pipeline;
+        const uni = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+        const viewUni = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+        const params = new Float32Array(4), viewParams = new Float32Array(4);
+        let pp, pipe, groups, viewGroups, busy = false;
+
+        // Workgroup size is baked into the pipeline, so changing it rebuilds
+        // the pipeline and everything bound to its layout.
+        function reset() {
+          if (pp) { pp.read.tex.destroy(); pp.write.tex.destroy(); }
+          pp = G.makePingPong(device, P.size, P.size, 'r32float');
+          pipe = G.computePipeline(device, step, 'main', { WG: P.wg });
+          function group(from, to) {
+            return device.createBindGroup({
+              layout: pipe.getBindGroupLayout(0),
+              entries: [
+                { binding: 0, resource: { buffer: uni } },
+                { binding: 1, resource: from.view },
+                { binding: 2, resource: to.view }
+              ]
+            });
+          }
+          function look(from) {
+            return device.createBindGroup({
+              layout: view.getBindGroupLayout(0),
+              entries: [{ binding: 0, resource: from.view }, { binding: 1, resource: { buffer: viewUni } }]
+            });
+          }
+          // The ping-pong has two states; prepare the bindings for both.
+          const a = pp.read, b = pp.write;
+          groups = new Map([[a, group(a, b)], [b, group(b, a)]]);
+          viewGroups = new Map([[a, look(a)], [b, look(b)]]);
+        }
+
+        function frame(k, radius) {
+          params[0] = k; params[1] = radius;
+          params[2] = heater.x * P.size; params[3] = heater.y * P.size;
+          viewParams[0] = P.tiles ? P.wg : 0;
+          device.queue.writeBuffer(uni, 0, params);
+          device.queue.writeBuffer(viewUni, 0, viewParams);
+
+          const enc = device.createCommandEncoder();
+          const pass = enc.beginComputePass();
+          for (let i = 0; i < P.steps; i++) {
+            G.dispatch(pass, pipe, groups.get(pp.read), P.size, P.size, P.wg);
+            pp.swap();
+          }
+          pass.end();
+          const rp = enc.beginRenderPass({ colorAttachments: [{
+            view: gpu.context.getCurrentTexture().createView(),
+            loadOp: 'clear', storeOp: 'store', clearValue: { r: 1, g: 1, b: 1, a: 1 }
+          }] });
+          rp.setPipeline(view);
+          rp.setBindGroup(0, viewGroups.get(pp.read));
+          rp.draw(6);
+          rp.end();
+
+          const t = performance.now();
+          device.queue.submit([enc.finish()]);
+          // Resolves when the GPU is done. One measurement at a time.
+          if (!busy) {
+            busy = true;
+            device.queue.onSubmittedWorkDone().then(
+              function () { ms = performance.now() - t; busy = false; },
+              function () { /* device lost: the banner reports it */ });
+          }
+        }
+
+        PS.controls.select(ctx.controlsEl, {
+          label: 'workgroup size',
+          options: [1, 2, 4, 8, 16].map(function (n) {
+            return { label: n + ' × ' + n + ' = ' + n * n + ' threads', value: n };
+          }),
+          value: P.wg, onChange: function (v) { P.wg = Number(v); reset(); }
+        });
+        PS.controls.toggle(ctx.controlsEl, {
+          label: 'show workgroups', value: P.tiles, onChange: function (v) { P.tiles = v; }
+        });
+        return { name: 'webgpu', reset: reset, frame: frame };
+      }
+
+      // ---- WebGL2: the same thing, disguised as drawing -------------------------
+      function webgl2() {
+        const init = PS.gl.init(c), gl = init.gl;
+        const step = PS.gl.compile(gl, PS.gl.VS, window.PS_SHADER.heat_glsl);
+        const view = PS.gl.compile(gl, PS.gl.VS_DISPLAY, window.PS_SHADER.heat_view_glsl);
+        const uK = gl.getUniformLocation(step, 'u_k');
+        const uRadius = gl.getUniformLocation(step, 'u_radius');
+        const uAt = gl.getUniformLocation(step, 'u_at');
+        const pixel = new Float32Array(4);
+        let pp, count = 0;
+
+        function reset() {
+          if (pp) { gl.deleteTexture(pp.readTex); gl.deleteTexture(pp.writeTex); }
+          pp = PS.gl.makePingPong(gl, P.size, P.size, 'R32F', new Float32Array(P.size * P.size));
+        }
+        function frame(k, radius) {
+          // Asking for a pixel makes the browser wait for the GPU. That is the
+          // only way to time WebGL, and slow, so do it twice a second.
+          const measure = count++ % 30 === 0;
+          const t = performance.now();
+          gl.useProgram(step);
+          gl.viewport(0, 0, P.size, P.size);
+          gl.uniform1f(uK, k);
+          gl.uniform1f(uRadius, radius);
+          gl.uniform2f(uAt, heater.x * P.size, heater.y * P.size);
+          gl.activeTexture(gl.TEXTURE0);
+          for (let i = 0; i < P.steps; i++) {
+            gl.bindFramebuffer(gl.FRAMEBUFFER, pp.writeFBO);
+            gl.bindTexture(gl.TEXTURE_2D, pp.readTex);
+            PS.gl.drawFullscreen(gl, init.quadVAO);
+            pp.swap();
+          }
+          if (measure) {
+            gl.bindFramebuffer(gl.FRAMEBUFFER, pp.readFBO);
+            gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, pixel);
+            ms = performance.now() - t;
+          }
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          gl.viewport(0, 0, c.width, c.height);
+          gl.useProgram(view);
+          gl.bindTexture(gl.TEXTURE_2D, pp.readTex);
+          PS.gl.drawFullscreen(gl, init.quadVAO);
+        }
+        return { name: 'webgl2', reset: reset, frame: frame };
+      }
+
+      // ---- CPU: two nested loops -------------------------------------------------
+      function cpu() {
+        const cx = c.getContext('2d');
+        const small = document.createElement('canvas'), smallCx = small.getContext('2d');
+        let a, b, fibre, image;
+        function reset() {
+          const n = P.size;
+          a = new Float32Array(n * n); b = new Float32Array(n * n);
+          fibre = new Float32Array(n * n * 2);       // no fibres: spread equally everywhere
+          small.width = small.height = n;
+          image = smallCx.createImageData(n, n);
+        }
+        function frame(k, radius) {
+          const n = P.size, t = performance.now();
+          for (let i = 0; i < P.steps; i++) {
+            PS.aniso.step(a, b, fibre, n, n, k, k, 1);
+            const swap = a; a = b; b = swap;
+            for (let y = 0; radius && y < n; y++) for (let x = 0; x < n; x++) {
+              if (Math.hypot(x - heater.x * n, y - heater.y * n) < radius) a[y * n + x] = 1;
+            }
+          }
+          ms = performance.now() - t;
+          for (let i = 0; i < n * n; i++) {
+            image.data[4 * i] = 247 - 43 * a[i]; image.data[4 * i + 1] = 242 - 170 * a[i];
+            image.data[4 * i + 2] = 230 - 200 * a[i]; image.data[4 * i + 3] = 255;
+          }
+          smallCx.putImageData(image, 0, 0);
+          cx.drawImage(small, 0, 0, c.width, c.height);
+        }
+        return { name: 'cpu', reset: reset, frame: frame };
+      }
+
+      return PS.advanced.selectBackend().then(function (info) {
+        backend = info.name === 'webgpu' ? webgpu(info) : info.name === 'webgl2' ? webgl2() : cpu();
+        backend.reset();
+        PS.raf(function () {
+          backend.frame(0.24, heater.on ? P.size * 0.04 : 0);
+          hud.textContent = backend.name + ' · ' + P.size + '² × ' + P.steps + ' steps · ' + ms.toFixed(1) + ' ms';
+        }, c);
+      });
+    </script>
+
+    <h2>What to look for</h2>
+    <ul>
+      <li><strong>Heat spreads with the square root of time.</strong> Doubling the distance takes four times as many steps. On a finer grid the same number of steps therefore covers less of the plate, which is why big simulations need smarter solvers and not just more cells.</li>
+      <li><strong>Workgroup size</strong> (WebGPU only): 1 × 1 wastes most of each hardware batch and is usually the slowest. From 8 × 8 on the differences are small. Turn on "show workgroups" to see the tiles.</li>
+      <li><strong>Small grids are a waste of a GPU.</strong> At 128² the overhead of submitting work dominates, and the time barely grows until the grid gets large.</li>
+    </ul>
+
     <div class="callout">
-      <span class="label">read this once</span>
-      The simulation pipeline is the same code in three flavours: the
-      readable CPU version in <code>lib/*</code>, the WebGL2 port in
-      <code>lib/gl/*</code>, and the WebGPU port in
-      <code>lib/advanced/*</code> with its shaders in
-      <code>shaders/wgsl/*</code>. Reading them side-by-side is the
-      fastest way to see what changes between the three.
+      <span class="label">how to time a GPU</span>
+      A stopwatch around <code>submit()</code> or <code>drawArrays()</code>
+      measures how long it takes to <em>ask</em>. The work happens later. WebGPU
+      has <code>onSubmittedWorkDone()</code>, which this demo uses. WebGL2 has
+      no such thing, so there we read back one pixel, which forces a wait.
     </div>
 
     <h2>What's next</h2>
@@ -101,6 +330,15 @@
   PS.sidebar.installChapterNav('a01');
   PS.advanced.selectBackend().then(function (info) {
     PS.advanced.banner(document.getElementById('capsBanner'), info);
+  });
+  PS.sourceView.mount({
+    scriptId: 'demo-a01',
+    panelEl: document.getElementById('src'),
+    ctx: {
+      canvas: document.getElementById('c'),
+      controlsEl: document.getElementById('ctrls'),
+      PS: window.PS
+    }
   });
 </script>
 </body>

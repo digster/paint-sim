@@ -17,7 +17,10 @@ let playwright = null;
 try { playwright = require('playwright'); } catch (e) { /* optional */ }
 
 const SKIP = playwright ? false : 'playwright is not installed';
-const WEBGPU_ARGS = ['--enable-unsafe-webgpu', '--use-webgpu-adapter=swiftshader', '--enable-features=Vulkan'];
+// Software WebGPU. All of these are needed: with fewer, compute works but the
+// device is lost as soon as a page presents a WebGPU canvas.
+const WEBGPU_ARGS = ['--enable-unsafe-webgpu', '--use-webgpu-adapter=swiftshader', '--enable-features=Vulkan',
+  '--use-angle=vulkan', '--use-vulkan=swiftshader', '--disable-vulkan-surface', '--ignore-gpu-blocklist'];
 
 function pageUrl(rel) { return pathToFileURL(path.join(ROOT, rel)).href; }
 

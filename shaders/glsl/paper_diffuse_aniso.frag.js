@@ -1,10 +1,11 @@
+/* Generated from paper_diffuse_aniso.frag by tools/wrap_shaders.js; edit that file instead. */
 window.PS_SHADER = window.PS_SHADER || {};
 window.PS_SHADER.paper_diffuse_aniso_glsl = `#version 300 es
 precision highp float;
 
-uniform sampler2D u_conc;
-uniform sampler2D u_fibre;
-uniform vec2  u_texel;
+uniform sampler2D u_conc;     // R32F ping-pong source
+uniform sampler2D u_fibre;    // RG8_SNORM static orientation
+uniform vec2  u_texel;        // 1.0 / vec2(W, H)
 uniform float u_d_par;
 uniform float u_d_per;
 uniform float u_dt;

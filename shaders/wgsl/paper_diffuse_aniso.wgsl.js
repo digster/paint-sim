@@ -1,14 +1,27 @@
-/* Auto-loadable wrapper around shaders/wgsl/paper_diffuse_aniso.wgsl.
- *
- * The .wgsl file is the human-readable source; this .js sibling exists so
- * pages running under file:// can <script src> it. Keep the two in sync —
- * any change to the .wgsl must be reflected here and vice versa.
- */
+/* Generated from paper_diffuse_aniso.wgsl by tools/wrap_shaders.js; edit that file instead. */
 window.PS_SHADER = window.PS_SHADER || {};
-window.PS_SHADER.paper_diffuse_aniso = /* wgsl */`
+window.PS_SHADER.paper_diffuse_aniso = `// =============================================================================
+// shaders/wgsl/paper_diffuse_aniso.wgsl — anisotropic diffusion step.
+//
+// One compute pass per simulation tick. For each cell:
+//   * read its concentration and the local fibre orientation
+//   * build the diffusion tensor  D = D_par * (f f^T) + D_per * (I - f f^T)
+//   * apply a nine-point stencil weighted by the tensor entries
+//   * write the new concentration into the destination ping-pong texture.
+//
+// Storage layout:
+//   srcConc  rgba16float, .x  = concentration
+//   dstConc  rgba16float, .x  = next-step concentration
+//   fibre    rg8snorm,    .xy = local fibre direction (unit vector, signed)
+//
+// Boundary: clamp-to-edge (no flux). Cheap and visually correct for an
+// in-bounds blob; once the blob hits the wall the chapter prose explains
+// why a real impl would use a paper-mask texture instead.
+// =============================================================================
+
 struct Uniforms {
-  d_par : f32,
-  d_per : f32,
+  d_par : f32,   // diffusion rate along fibre direction
+  d_per : f32,   // diffusion rate perpendicular to fibre
   dt    : f32,
   _pad  : f32,
 };
@@ -34,13 +47,17 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
   let cW = loadC(p + vec2<i32>(-1,  0), dim);
   let cN = loadC(p + vec2<i32>( 0, -1), dim);
   let cS = loadC(p + vec2<i32>( 0,  1), dim);
+  // Corners for the mixed-derivative term ∂xy.
   let cNE = loadC(p + vec2<i32>( 1, -1), dim);
   let cNW = loadC(p + vec2<i32>(-1, -1), dim);
   let cSE = loadC(p + vec2<i32>( 1,  1), dim);
   let cSW = loadC(p + vec2<i32>(-1,  1), dim);
 
+  // Fibre direction at this cell. Stored as a unit vector in [-1, 1].
   let f = normalize(textureLoad(fibre, p, 0).xy + vec2<f32>(1e-8, 0.0));
 
+  // Tensor entries:
+  //   D = D_par * f f^T + D_per * (I - f f^T)
   let fx = f.x; let fy = f.y;
   let Dxx = u.d_par * fx * fx + u.d_per * (1.0 - fx * fx);
   let Dyy = u.d_par * fy * fy + u.d_per * (1.0 - fy * fy);
