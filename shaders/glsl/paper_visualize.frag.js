@@ -1,3 +1,4 @@
+/* Generated from paper_visualize.frag by tools/wrap_shaders.js; edit that file instead. */
 window.PS_SHADER = window.PS_SHADER || {};
 window.PS_SHADER.paper_visualize_glsl = `#version 300 es
 precision highp float;

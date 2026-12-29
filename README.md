@@ -16,46 +16,61 @@ The project has **two parallel tracks**:
 
 ### 1. Foundations — `chapters/`
 
-Pure Canvas 2D, then a small WebGL2 port. Designed so you can read every line
-of every module top-to-bottom.
+Pure Canvas 2D, then a WebGL2 port of the same simulation. Designed so you can
+read every line of every module top-to-bottom.
 
 | # | Chapter | What you learn |
 |---|---|---|
 | 01 | Intro & canvas setup | Brush stroke on a plain canvas, RAF loop |
 | 02 | RGB additive mixing | Why screens add colour the way they do |
-| 03 | Subtractive (CMY) | Naive paint mixing — and why it falls short |
-| 04 | Kubelka–Munk | Reflectance-based pigment mixing (per-RGB) |
-| 05 | Paper & brush | Procedural paper, brush stamp & strokes |
-| 06 | Wet-on-dry | Single-pass deposition, no flow yet |
-| 07 | Capillary wet-on-wet | Water diffusion through paper fibres |
-| 08 | Fluid flow | Curtis-style shallow-water solver |
-| 09 | Edge darkening & granulation | Pigment migration to drying edges |
-| 10 | Backruns | Cauliflower blooms from wetness gradients |
-| 11 | WebGL2 transition | The same sim ported to fragment shaders |
-| 12 | Paint app | Everything wired into a working app |
+| 03 | Subtractive mixing | Colours as filters: multiply, don't average |
+| 04 | Kubelka–Munk | Absorption, scattering, and what three channels cannot see |
+| 05 | Paper & brush | Procedural paper, brush stamps & strokes |
+| 06 | Wet-on-dry | Suspended and deposited pigment |
+| 07 | Capillary wet-on-wet | Water creeping through paper fibres |
+| 08 | Fluid flow | Shallow-water solver that never loses a drop |
+| 09 | Edge darkening & granulation | Dark rims, and pigment in paper valleys |
+| 10 | Backruns | Cauliflower blooms from a drop of clean water |
+| 11 | WebGL2 transition | The same simulation in fragment shaders, side by side |
+| 12 | Paint app | Everything wired into an app with undo and export |
 
 ### 2. Realistic simulation — `advanced/`
 
-Physically-honest implementations: spectral colour, Stam Stable Fluids with
-pressure projection, SPH, lattice-Boltzmann, Marangoni edge physics, and the
-full sRGB ↔ spectral ↔ CIE pipeline. **WebGPU is the primary backend**
-(compute shaders), with a **WebGL2 fragment-shader fallback** so it still runs
-where WebGPU is unavailable.
+Spectral colour, pressure projection, particles, lattice-Boltzmann, coffee-ring
+physics. Every chapter has a live demo.
 
-| # | Chapter | What you learn |
-|---|---|---|
-| 01 | GPU primer | Compute workgroups, ping-pong textures, buffers |
-| 02 | Spectral colour | sRGB ↔ 31-band ↔ CIE 1931 round-trips |
-| 03 | Spectral K–M | Why blue + yellow finally makes green |
-| 04 | Stable Fluids | Advection, diffusion, Jacobi pressure projection |
-| 05 | Shallow water (GPU) | Curtis on the GPU at 1024² |
-| 06 | SPH water | Free-surface droplets, particle compute |
-| 07 | Lattice-Boltzmann | D2Q9 streaming for capillary diffusion |
-| 08 | Paper-coupled transport | Anisotropic, fibre-aligned diffusion |
-| 09 | Multi-layer pigment | Glaze stacks, lifting, granulation as height |
-| 10 | Edge physics | Marangoni flow, the coffee-ring effect |
-| 11 | Rendering pipeline | Spectral → XYZ → tonemap → display |
-| 12 | Realistic paint app | Full WebGPU pipeline with 16-bit save |
+| # | Chapter | What you learn | Demo runs on |
+|---|---|---|---|
+| 01 | GPU primer | Compute shaders, workgroups, ping-pong, honest timing | WebGPU, else WebGL2, else CPU |
+| 02 | Spectral colour | sRGB ↔ 31 bands ↔ CIE 1931, solved exactly | CPU |
+| 03 | Spectral K–M | Why yellow + Ultramarine is green and not grey | CPU |
+| 04 | Stable Fluids | Pressure projection, Jacobi against SOR | CPU |
+| 05 | Shallow water (GPU) | Up to 1024 × 768 cells, masking fluid as walls | WebGL2 |
+| 06 | SPH water | Droplets made of particles | CPU |
+| 07 | Lattice-Boltzmann | Diffusion without a Laplacian, compared with a stencil | CPU |
+| 08 | Paper-coupled transport | Ink that follows the paper's fibres | WebGPU, else WebGL2, else CPU |
+| 09 | Multi-layer pigment | Glazes: when the order of layers matters | CPU |
+| 10 | Edge physics | The coffee ring, and the flow that undoes it | CPU |
+| 11 | Rendering pipeline | Paint under lamps and daylight, tone curves | CPU |
+| 12 | Realistic paint app | Stable Fluids + spectral colour, 16-bit PNG export | CPU + WebGL2 |
+
+---
+
+## The paint apps
+
+Chapter 12 of each track is a small painting program.
+
+| Key | Action |
+|---|---|
+| `1`–`8` | choose a pigment |
+| `[` `]` | smaller / larger brush |
+| `W` | switch between paint and clean water |
+| `Space` | pause the simulation |
+| `Ctrl`/`Cmd` + `Z` | undo, with `Shift` redo |
+
+Shortcuts work while the pointer is over the demo. Saving renders the painting
+again at four times the simulation resolution; the advanced app writes 16 bits
+per channel.
 
 ---
 
@@ -69,12 +84,11 @@ where WebGPU is unavailable.
 No `npm`, no Node, no Python, no Docker. The directory is meant to keep
 working if you copy it to a USB stick.
 
-> **Browser caveats for the advanced track**
-> - WebGPU works under `file://` in Chrome and Edge by default.
-> - Safari 18+ on macOS/iOS needs Settings → Feature Flags → WebGPU enabled.
-> - Firefox needs `dom.webgpu.enabled` set to `true` in `about:config`.
-> - If WebGPU is unavailable, the advanced pages automatically fall back to
->   WebGL2 and show a banner explaining what happened.
+> **WebGPU** is used by advanced chapters 01 and 08 and is optional: they fall
+> back to WebGL2 on their own. It is on by default in Chrome and Edge, in
+> Safari 26, and in Firefox 141+ on Windows and 145+ on Apple Silicon Macs. For
+> other platforms see the
+> [implementation status](https://github.com/gpuweb/gpuweb/wiki/Implementation-Status).
 
 ---
 
@@ -88,14 +102,17 @@ paint-sim/
 │   ├── core.js color.js km.js pigments.js
 │   ├── grid.js paper.js brush.js render.js
 │   ├── pigment_layer.js capillary.js fluid.js
-│   ├── controls.js source_view.js sidebar.js
-│   ├── gl/                  # WebGL2 backend (chapter 11+)
-│   └── advanced/            # WebGPU backend, spectral, Stam, SPH, LBM
+│   ├── pointer.js controls.js source_view.js sidebar.js
+│   ├── paint_ui.js png16.js # undo, brush outline, shortcuts; 16-bit export
+│   ├── gl/                  # the simulation as WebGL2 shaders
+│   └── advanced/            # spectral colour, Stam, SPH, LBM, glazes, coffee ring, WebGPU helpers
 ├── assets/                  # data as .json.js (window.PS_*) — never fetch()ed
 ├── shaders/                 # WGSL (.wgsl) and GLSL (.frag), each paired with a .js
 │                            # wrapper that assigns the source to window.PS_SHADER.*
 ├── chapters/                # foundational track HTML pages
-└── advanced/                # advanced track HTML pages
+├── advanced/                # advanced track HTML pages
+├── tools/                   # regenerate shader wrappers and pigment data
+└── tests/                   # Node's built-in test runner; browser tests need Playwright
 ```
 
 **Why the unusual conventions?** Because the project is required to run from
@@ -108,6 +125,35 @@ paint-sim/
 So shared code attaches to a `window.PS` namespace, data is shipped as
 `.json.js` files that assign to `window.PS_*`, and shaders are paired with
 JS wrappers that do `window.PS_SHADER.<name> = "..."`.
+
+---
+
+## Working on the code
+
+You only need Node 22 or newer for this, never for reading the course.
+
+```bash
+node --test "tests/*.test.js"
+```
+
+```bash
+node --test "tests/browser/*.test.js"
+```
+
+The first command checks the physics and the colour math. The second opens the
+real pages over `file://` in Chromium and looks at canvas pixels; it needs
+[Playwright](https://playwright.dev) and skips itself when that is missing.
+
+After editing a `.wgsl` or `.frag` file, or a pigment curve, regenerate what is
+derived from it:
+
+```bash
+node tools/wrap_shaders.js
+```
+
+```bash
+node tools/build_pigments.js
+```
 
 ---
 
@@ -126,11 +172,15 @@ Academic anchors:
 - **Kubelka & Munk, 1931** — Reflectance-based pigment mixing. The
   foundational track does this per-RGB-channel; the advanced track extends to
   31 spectral bands.
-- **Stam, 1999** — *Stable Fluids*. Used in the advanced Stable-Fluids
-  chapter for incompressible flow with Jacobi pressure projection.
+- **Stam, 1999** — *Stable Fluids*. Semi-Lagrangian advection and pressure
+  projection (advanced 04 and 12).
 - **Jakob & Hanika, 2019** — *A Low-Dimensional Function Space for Efficient
-  Spectral Upsampling*. Used in the advanced spectral chapter for
-  sRGB → spectrum upsampling.
+  Spectral Upsampling*. sRGB → spectrum with three coefficients, solved at run
+  time instead of read from a table (advanced 02).
+- **Clavet, Beaudoin & Poulin, 2005** — *Particle-based Viscoelastic Fluid
+  Simulation*. The droplet model of advanced 06.
+- **Deegan et al., 1997** and **Hu & Larson, 2006** — the coffee ring, and how
+  Marangoni flow reverses it (advanced 10).
 
 ---
 

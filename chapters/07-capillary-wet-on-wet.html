@@ -14,6 +14,7 @@
 <script src="../lib/grid.js"></script>
 <script src="../lib/paper.js"></script>
 <script src="../lib/brush.js"></script>
+<script src="../lib/pointer.js"></script>
 <script src="../lib/render.js"></script>
 <script src="../lib/pigment_layer.js"></script>
 <script src="../lib/capillary.js"></script>
@@ -22,10 +23,11 @@
 <script src="../lib/sidebar.js"></script>
 </head>
 <body>
+<a class="skip-link" href="#main">Skip to content</a>
 <div class="page">
   <aside id="sidebar"></aside>
 
-  <main class="content">
+  <main class="content" id="main" tabindex="-1">
     <h1>Capillary wet-on-wet</h1>
     <p class="subtitle">Chapter 07 · Foundations</p>
 
@@ -42,6 +44,9 @@
       five-point Laplacian, weighted per-edge by the minimum of the two
       cells' absorbency. Where the paper is more absorbent, the water
       spreads faster; where it's non-absorbent, the spread is slower.
+      One extra rule covers dry paper: fibres only pass water on once they
+      hold enough of it, so a cell needs at least 0.2 units of water before it
+      can wet a dry neighbour.
     </p>
     <div class="formula">
       water<sub>next</sub>[i] = water[i] + k · Σ<sub>neighbors j</sub> min(a[i], a[j]) · (water[j] − water[i])
@@ -50,20 +55,21 @@
       Suspended pigment doesn't have its own capillary equation — it
       rides along with the water, which we'll see through the separate
       <em>pigment advect</em> step once we have velocity (chapter 08). For
-      now we also diffuse the suspended pigment with the same rule so that
-      the bleed is visible in this chapter too.
+      now we also diffuse the suspended pigment with the same rule, but only
+      between two wet cells, so that the bleed is visible in this chapter too.
     </p>
 
     <h2>The demo</h2>
     <p>
       Use the "water-only" brush to pre-wet a region of the paper. Switch
       to the pigment brush and drop paint onto the wet region. Watch it
-      bleed. Reset and try dropping pigment onto dry paper — it sits still.
+      bleed. Clear, then drop pigment onto dry paper: it spreads a little and
+      stops at a crisp edge.
     </p>
 
     <div class="demo">
       <div class="demo-stage">
-        <canvas id="c" width="512" height="384"></canvas>
+        <canvas id="c" role="img" aria-label="Sheet of paper: drag to add water or paint and watch it spread" width="512" height="384"></canvas>
         <div class="demo-controls" id="ctrls"></div>
       </div>
       <div class="demo-source-panel" id="src"></div>
@@ -85,7 +91,6 @@
       let paper = PS.paper.generate(W, H, { type: 'cold-press', seed: 17 });
       const water     = PS.grid.create(W, H);
       const waterTmp  = PS.grid.create(W, H);
-      const deposit   = PS.grid.create(W, H);
       const suspended = PS.grid.create(W, H);
       const suspTmp   = PS.grid.create(W, H);
       const deposited = PS.grid.create(W, H);
@@ -122,69 +127,44 @@
         onChange: function (v) { settlingRate = v; }
       });
 
-      const lbl = document.createElement('div');
-      lbl.style.fontWeight = '600'; lbl.style.margin = '10px 0 4px 0';
-      lbl.textContent = 'pigment';
-      ctx.controlsEl.appendChild(lbl);
-      PS.controls.swatchRow(ctx.controlsEl,
-        PS.pigments.LIST.map(function (p) {
-          return { title: p.name, color: PS.color.rgbToHex(PS.pigments.swatch(p)) };
-        }),
-        { selectedIndex: pigIdx, onPick: function (i) { pigIdx = i; } }
-      );
+      PS.controls.pigments(ctx.controlsEl, {
+        selectedIndex: pigIdx, onPick: function (i) { pigIdx = i; }
+      });
       PS.controls.button(ctx.controlsEl, {
         label: 'clear', primary: true,
         onClick: function () {
-          water.fill(0); suspended.fill(0); deposited.fill(0); deposit.fill(0);
+          water.fill(0); suspended.fill(0); deposited.fill(0);
         }
       });
 
       // ----- input -----------------------------------------------------------
-      function toSim(e) {
-        const rect = c.getBoundingClientRect();
+      const stroke = PS.brush.createStroke({ water: water, deposit: suspended, w: W, h: H });
+      function brush() {
         return {
-          x: (e.clientX - rect.left) * (W / rect.width),
-          y: (e.clientY - rect.top) * (H / rect.height)
+          radius: brushRadius, hardness: 0.25, water: 0.5,
+          pigment: brushMode === 'paint' ? 0.25 : 0     // water-only brush carries none
         };
       }
-      let drawing = false, lastPt = null;
-      function stamp(a, b) {
-        const isPaint = brushMode === 'paint';
-        PS.brush.stroke({ water: water, deposit: deposit, w: W, h: H }, [a, b], {
-          radius: brushRadius, hardness: 0.25,
-          water: 0.5,
-          // water-only brush: pigment load is 0 so deposit[] stays zero.
-          pigment: isPaint ? 0.25 : 0
-        });
-        if (isPaint) {
-          for (let i = 0; i < deposit.length; i++) {
-            suspended[i] += deposit[i];
-            deposit[i] = 0;
-          }
-        } else {
-          // deposit[] may still have zeros but clear for safety.
-          deposit.fill(0);
-        }
-      }
-      c.addEventListener('pointerdown', function (e) {
-        c.setPointerCapture(e.pointerId);
-        drawing = true; lastPt = toSim(e); stamp(lastPt, lastPt);
+      PS.pointer.attach(c, {
+        w: W, h: H,
+        down: function (pt) { stroke.begin(pt, brush()); },
+        move: function (pt) { stroke.extend(pt, brush()); },
+        up: function () { stroke.end(); }
       });
-      c.addEventListener('pointermove', function (e) {
-        if (!drawing) return;
-        const p = toSim(e); stamp(lastPt, p); lastPt = p;
-      });
-      c.addEventListener('pointerup', function () { drawing = false; lastPt = null; });
 
       // ----- loop ------------------------------------------------------------
       PS.raf(function (dt) {
+        // After a slow frame, let the sim fall behind instead of taking one
+        // huge step.
+        dt = Math.min(dt, 1 / 30);
         // Capillary diffusion of water.
         PS.capillary.step(water, waterTmp, paper.absorbency, W, H, dt, capRate);
         water.set(waterTmp);
-        // Also diffuse suspended pigment with the same kernel -- this is the
-        // "pigment carried along with the water" shortcut. In chapter 08 we
-        // upgrade to proper velocity-driven advection.
-        PS.capillary.step(suspended, suspTmp, paper.absorbency, W, H, dt, capRate * 0.8);
+        // Diffuse suspended pigment with the same kernel -- this is the
+        // "pigment carried along with the water" shortcut. The last argument
+        // names the carrier: pigment only moves between two wet cells. In
+        // chapter 08 we upgrade to proper velocity-driven advection.
+        PS.capillary.step(suspended, suspTmp, paper.absorbency, W, H, dt, capRate * 0.8, water);
         suspended.set(suspTmp);
 
         // Pigment settles and water evaporates.
@@ -204,7 +184,10 @@
         cx.imageSmoothingEnabled = false;
         cx.clearRect(0, 0, c.width, c.height);
         cx.drawImage(simCanvas, 0, 0, c.width, c.height);
-      });
+
+        // Dry and settled: nothing will change until you touch the demo.
+        return PS.grid.anyAbove(water, 0) || (settlingRate > 0 && PS.grid.anyAbove(suspended, 0));
+      }, c);
     </script>
 
     <h2>The two interesting parameters</h2>

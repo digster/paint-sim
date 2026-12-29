@@ -14,6 +14,7 @@
 <script src="../lib/grid.js"></script>
 <script src="../lib/paper.js"></script>
 <script src="../lib/brush.js"></script>
+<script src="../lib/pointer.js"></script>
 <script src="../lib/render.js"></script>
 <script src="../lib/pigment_layer.js"></script>
 <script src="../lib/capillary.js"></script>
@@ -23,10 +24,11 @@
 <script src="../lib/sidebar.js"></script>
 </head>
 <body>
+<a class="skip-link" href="#main">Skip to content</a>
 <div class="page">
   <aside id="sidebar"></aside>
 
-  <main class="content">
+  <main class="content" id="main" tabindex="-1">
     <h1>Fluid flow</h1>
     <p class="subtitle">Chapter 08 · Foundations</p>
 
@@ -46,16 +48,30 @@
 
     <p>
       The pigment now <em>rides</em> the flow via
-      <code>PS.pigmentLayer.advect</code> — a semi-Lagrangian back-trace
-      that's unconditionally stable for any dt.
+      <code>PS.pigmentLayer.advect</code>.
+    </p>
+
+    <h2>Two ways to move a field</h2>
+    <p>
+      Velocity moves itself by a <strong>semi-Lagrangian</strong> back-trace:
+      each cell looks upstream and copies the value it finds there. That is
+      simple and stable, but it copies. If two cells look at the same source,
+      whatever was there now exists twice.
+    </p>
+    <p>
+      That's harmless for velocity and ruinous for paint. So water and pigment
+      use the <strong>flux form</strong> in <code>PS.grid.transport</code>: for
+      every wall between two cells, work out how much crosses it, subtract that
+      from one side and add it to the other. The total can't drift, because
+      nothing is ever copied.
     </p>
 
     <div class="formula">
       u, v   ← forces(u, v, ∇H, tilt)<br>
       u, v   ← damp(u, v, viscosity)<br>
-      H      ← advect(H, u, v)<br>
+      H      ← transport(H, u, v)&nbsp;&nbsp;&nbsp;&nbsp;// conserves water<br>
       u, v   ← selfAdvect(u, v)<br>
-      susp   ← advect(susp, u, v)
+      susp   ← transport(susp, u, v) // conserves pigment
     </div>
 
     <h2>The demo</h2>
@@ -67,7 +83,7 @@
 
     <div class="demo">
       <div class="demo-stage">
-        <canvas id="c" width="512" height="384"></canvas>
+        <canvas id="c" role="img" aria-label="Tilted sheet of paper: drag to paint and watch it run" width="512" height="384"></canvas>
         <div class="demo-hud" id="hud"></div>
         <div class="demo-controls" id="ctrls"></div>
       </div>
@@ -104,7 +120,6 @@
           wTmp: PS.grid.create(W, H)
         }
       };
-      const deposit   = PS.grid.create(W, H);
       const suspended = PS.grid.create(W, H);
       const suspTmp   = PS.grid.create(W, H);
       const deposited = PS.grid.create(W, H);
@@ -142,16 +157,9 @@
         label: 'settling rate', min: 0, max: 3, step: 0.02, value: settlingRate,
         onChange: function (v) { settlingRate = v; }
       });
-      const lbl = document.createElement('div');
-      lbl.style.fontWeight = '600'; lbl.style.margin = '10px 0 4px 0';
-      lbl.textContent = 'pigment';
-      ctx.controlsEl.appendChild(lbl);
-      PS.controls.swatchRow(ctx.controlsEl,
-        PS.pigments.LIST.map(function (p) {
-          return { title: p.name, color: PS.color.rgbToHex(PS.pigments.swatch(p)) };
-        }),
-        { selectedIndex: pigIdx, onPick: function (i) { pigIdx = i; } }
-      );
+      PS.controls.pigments(ctx.controlsEl, {
+        selectedIndex: pigIdx, onPick: function (i) { pigIdx = i; }
+      });
       PS.controls.button(ctx.controlsEl, {
         label: 'clear', primary: true,
         onClick: function () {
@@ -161,36 +169,23 @@
       });
 
       // ----- input -----------------------------------------------------------
-      function toSim(e) {
-        const rect = c.getBoundingClientRect();
-        return {
-          x: (e.clientX - rect.left) * (W / rect.width),
-          y: (e.clientY - rect.top) * (H / rect.height)
-        };
+      const stroke = PS.brush.createStroke({ water: state.water, deposit: suspended, w: W, h: H });
+      function brush() {
+        return { radius: brushRadius, hardness: 0.3, water: 0.45, pigment: 0.3 };
       }
-      let drawing = false, lastPt = null;
-      function stamp(a, b) {
-        PS.brush.stroke({ water: state.water, deposit: deposit, w: W, h: H }, [a, b], {
-          radius: brushRadius, hardness: 0.3, water: 0.45, pigment: 0.3
-        });
-        for (let i = 0; i < deposit.length; i++) {
-          suspended[i] += deposit[i];
-          deposit[i] = 0;
-        }
-      }
-      c.addEventListener('pointerdown', function (e) {
-        c.setPointerCapture(e.pointerId);
-        drawing = true; lastPt = toSim(e); stamp(lastPt, lastPt);
+      PS.pointer.attach(c, {
+        w: W, h: H,
+        down: function (pt) { stroke.begin(pt, brush()); },
+        move: function (pt) { stroke.extend(pt, brush()); },
+        up: function () { stroke.end(); }
       });
-      c.addEventListener('pointermove', function (e) {
-        if (!drawing) return;
-        const p = toSim(e); stamp(lastPt, p); lastPt = p;
-      });
-      c.addEventListener('pointerup', function () { drawing = false; lastPt = null; });
 
       // ----- loop ------------------------------------------------------------
       PS.raf(function (dt) {
         fps.update(dt);
+        // After a slow frame, let the sim fall behind instead of taking one
+        // huge step.
+        dt = Math.min(dt, 1 / 30);
 
         // 1. Capillary diffusion of water (spread through paper fibres).
         PS.capillary.step(state.water, waterTmp, paper.absorbency, W, H, dt, capRate);
@@ -227,7 +222,10 @@
 
         hudEl.textContent = fps.get().toFixed(0) + ' fps · tilt ('
           + tiltX.toFixed(2) + ', ' + tiltY.toFixed(2) + ')';
-      });
+
+        // Dry and settled: nothing will change until you touch the demo.
+        return PS.grid.anyAbove(state.water, 0) || (settlingRate > 0 && PS.grid.anyAbove(suspended, 0));
+      }, c);
     </script>
 
     <h2>Things to notice</h2>

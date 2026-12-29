@@ -5,16 +5,24 @@
 <title>A·07 · Lattice-Boltzmann — paint-sim</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="../css/site.css">
+<link rel="stylesheet" href="../css/demo.css">
 
 <script src="../lib/core.js"></script>
+<script src="../lib/grid.js"></script>
+<script src="../lib/pointer.js"></script>
+<script src="../lib/controls.js"></script>
+<script src="../lib/source_view.js"></script>
 <script src="../lib/sidebar.js"></script>
 <script src="../lib/advanced/caps.js"></script>
+<script src="../lib/advanced/aniso.js"></script>
+<script src="../lib/advanced/lbm.js"></script>
 </head>
 <body>
+<a class="skip-link" href="#main">Skip to content</a>
 <div class="page">
   <aside id="sidebar"></aside>
 
-  <main class="content">
+  <main class="content" id="main" tabindex="-1">
     <h1>Lattice-Boltzmann (D2Q9)</h1>
     <p class="subtitle">Advanced 07 · An alternative formulation for capillary diffusion</p>
 
@@ -32,11 +40,11 @@
       Capillary diffusion through paper is an <em>advection-diffusion</em>
       problem. We can solve it with a Laplacian smoothing (foundational
       <code>capillary.js</code>) or with LBM streaming. LBM has two
-      pedagogical advantages:
+      attractive properties:
     </p>
     <ul>
-      <li>The streaming step is exactly local — no global stencils, no implicit solves. This maps perfectly to GPU compute.</li>
-      <li>Anisotropy is trivial: weight the diagonal velocities differently and you have direction-dependent diffusion (which mimics fibre-aligned flow on real paper).</li>
+      <li>There is no Laplacian. Each cell first works alone, then hands its numbers to its neighbours. That is as parallel as a computation gets.</li>
+      <li>Walls are one line: what would enter a wall turns around. No special stencils at the edges.</li>
     </ul>
 
     <h2>The two-step update</h2>
@@ -45,30 +53,224 @@
       i = 0..8.
     </p>
     <ol>
-      <li><strong>Collide</strong>: relax populations toward their equilibrium value <em>f<sub>i</sub><sup>eq</sup></em>(ρ, u) using a single-relaxation-time approximation (BGK):
+      <li><strong>Collide</strong>: inside a cell, the nine numbers move toward their balance. For pure diffusion the balance is "the same in every direction", weighted by <em>w<sub>i</sub></em>:
         <div class="formula">
-          f<sub>i</sub>* = f<sub>i</sub> − (f<sub>i</sub> − f<sub>i</sub><sup>eq</sup>) / τ
+          f<sub>i</sub> ← f<sub>i</sub> − (f<sub>i</sub> − w<sub>i</sub> ρ) / τ
         </div>
       </li>
-      <li><strong>Stream</strong>: each population moves to the neighbour cell along its velocity direction:
+      <li><strong>Stream</strong>: each number moves one cell along its direction:
         <div class="formula">
-          f<sub>i</sub>(x, t+1) = f<sub>i</sub>*(x − e<sub>i</sub>, t)
+          f<sub>i</sub>(x + e<sub>i</sub>) ← f<sub>i</sub>(x)
         </div>
       </li>
     </ol>
     <p>
-      Macroscopic density and velocity are recovered as:
+      The amount of ink in a cell is the sum, <code>ρ = Σ f<sub>i</sub></code>, and
+      it spreads as if by a diffusion equation with
     </p>
     <div class="formula">
-      ρ = Σ f<sub>i</sub>,&nbsp;&nbsp; ρu = Σ e<sub>i</sub> f<sub>i</sub>
+      D = (τ − ½) / 3&nbsp;&nbsp;&nbsp;cells² per step
+    </div>
+    <p>
+      A large τ means collisions forget slowly, so ink keeps going in the
+      direction it was heading and gets far. That's the whole trick.
+    </p>
+
+    <h2>Fibres: forget one direction faster</h2>
+    <p>
+      The part of the nine numbers that carries ink is their net flow,
+      <code>j = Σ e<sub>i</sub> f<sub>i</sub></code>. Split it into a component
+      along the local fibre and one across it, and give each its own τ. The flow
+      along the fibre survives collisions, the flow across it dies out, and ink
+      follows the grain. Our collide step in <code>lib/advanced/lbm.js</code>
+      rebuilds all nine numbers from just ρ and the damped j. This variant is
+      called <em>regularised</em> LBM; it drops the leftover noise that makes the
+      plain version ring when τ is small.
+    </p>
+
+    <h2>The demo: two roads to the same place</h2>
+    <p>
+      Hold the pointer down to drop ink. The left sheet runs LBM. The right one
+      runs the nine-point stencil from chapter 08 with the same fibres. The bar
+      chart shows the nine numbers in the cell under your pointer.
+    </p>
+
+    <div class="demo">
+      <div class="demo-stage">
+        <canvas id="c" width="640" height="420" role="img" aria-label="Two sheets of fibrous paper, lattice-Boltzmann left and finite differences right: hold to drop ink"></canvas>
+        <div class="demo-hud" id="hud"></div>
+        <div class="demo-controls" id="ctrls"></div>
+      </div>
+      <div class="demo-source-panel" id="src"></div>
     </div>
 
-    <h2>Implementation notes</h2>
+    <script type="text/plain" id="demo-a07">
+      const PS = ctx.PS;
+      const c = ctx.canvas;
+      const cx = c.getContext('2d');
+      const hud = document.getElementById('hud');
+
+      const N = 160;                      // cells per side; each sheet is 320 x 320 px
+      const q = { along: 0.35, across: 0.03, steps: 2 };
+      let walls = false;
+
+      const lbm = PS.lbm.create(N, N);
+      let A = PS.grid.create(N, N), B = PS.grid.create(N, N);
+      const fibre = new Float32Array(N * N * 2);
+      for (let y = 0; y < N; y++) {
+        for (let x = 0; x < N; x++) {
+          const angle = Math.sin(x * 0.045) * 1.2 + Math.cos(y * 0.04) * 1.3;
+          fibre[2 * (y * N + x)] = Math.cos(angle);
+          fibre[2 * (y * N + x) + 1] = Math.sin(angle);
+        }
+      }
+      function setWalls() {
+        lbm.wall.fill(0);
+        if (!walls) return;
+        // A fence with two gaps.
+        for (let x = 0; x < N; x++) {
+          if (Math.abs(x - 45) > 7 && Math.abs(x - 115) > 7) {
+            for (let y = 78; y < 81; y++) lbm.wall[y * N + x] = 1;
+          }
+        }
+        // Ink caught inside a new wall is gone; better than ink stuck in one.
+        for (let i = 0; i < N * N; i++) {
+          if (lbm.wall[i]) { lbm.f.fill(0, 9 * i, 9 * i + 9); lbm.rho[i] = 0; }
+        }
+      }
+      function clear() { lbm.f.fill(0); lbm.g.fill(0); lbm.rho.fill(0); A.fill(0); B.fill(0); }
+
+      // ----- controls ---------------------------------------------------------
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'rate along the fibre', min: 0.01, max: 0.45, step: 0.01, value: q.along,
+        onChange: function (v) { q.along = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'rate across the fibre', min: 0.01, max: 0.45, step: 0.01, value: q.across,
+        onChange: function (v) { q.across = v; }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'steps per frame', min: 1, max: 8, step: 1, value: q.steps,
+        format: function (v) { return v.toFixed(0); }, onChange: function (v) { q.steps = v; }
+      });
+      PS.controls.toggle(ctx.controlsEl, {
+        label: 'fence with two gaps (left sheet)', value: walls,
+        onChange: function (v) { walls = v; setWalls(); }
+      });
+      PS.controls.button(ctx.controlsEl, { label: 'clear', primary: true, onClick: clear });
+
+      // ----- input ------------------------------------------------------------
+      // Both sheets show the same scene, so a position on either counts for both.
+      let down = false, at = { x: 60, y: 50 };
+      function move(pt) {
+        at = { x: PS.clamp((pt.x % 320) / 2 | 0, 3, N - 4), y: PS.clamp(pt.y / 2 | 0, 3, N - 4) };
+      }
+      PS.pointer.attach(c, {
+        w: c.width, h: c.height,
+        down: function (pt) { down = true; move(pt); },
+        move: move,
+        up: function () { down = false; }
+      });
+      function drip() {
+        for (let y = -3; y <= 3; y++) {
+          for (let x = -3; x <= 3; x++) {
+            const i = (at.y + y) * N + at.x + x;
+            if (x * x + y * y > 10 || lbm.wall[i]) continue;
+            const amount = Math.max(0, 1 - lbm.rho[i]) * 0.5;
+            PS.lbm.add(lbm, i, amount);
+            A[i] += amount;
+          }
+        }
+      }
+
+      // ----- drawing ----------------------------------------------------------
+      const sheet = document.createElement('canvas');
+      sheet.width = sheet.height = N;
+      const sheetCx = sheet.getContext('2d'), image = sheetCx.createImageData(N, N);
+      function drawSheet(ink, left, title) {
+        for (let i = 0; i < N * N; i++) {
+          // Square root: makes the faint outskirts visible.
+          const m = Math.sqrt(PS.clamp(ink[i], 0, 1));
+          const blocked = left === 0 && lbm.wall[i];
+          image.data[4 * i] = blocked ? 150 : 251 - 225 * m;
+          image.data[4 * i + 1] = blocked ? 140 : 248 - 200 * m;
+          image.data[4 * i + 2] = blocked ? 120 : 240 - 140 * m;
+          image.data[4 * i + 3] = 255;
+        }
+        sheetCx.putImageData(image, 0, 0);
+        cx.drawImage(sheet, left, 0, 320, 320);
+        // A few fibres, so that you can see what the ink is following.
+        cx.strokeStyle = 'rgba(94,91,85,0.35)';
+        cx.beginPath();
+        for (let y = 8; y < N; y += 16) {
+          for (let x = 8; x < N; x += 16) {
+            const i = 2 * (y * N + x);
+            cx.moveTo(left + 2 * x - 6 * fibre[i], 2 * y - 6 * fibre[i + 1]);
+            cx.lineTo(left + 2 * x + 6 * fibre[i], 2 * y + 6 * fibre[i + 1]);
+          }
+        }
+        cx.stroke();
+        cx.fillStyle = '#1f2026';
+        cx.font = '13px -apple-system, sans-serif';
+        cx.fillText(title, left + 10, 312);
+      }
+      const ARROWS = ['•', '→', '↓', '←', '↑', '↘', '↙', '↖', '↗'];
+      function drawCell() {
+        const i = at.y * N + at.x;
+        cx.fillStyle = '#f4eedc';
+        cx.fillRect(0, 320, 640, 100);
+        cx.fillStyle = '#1f2026';
+        cx.fillText('cell under the pointer', 10, 340);
+        for (let d = 0; d < 9; d++) {
+          // Divide by the weight: at balance all nine bars are equally high.
+          const v = lbm.f[9 * i + d] / PS.lbm.WEIGHTS[d];
+          const x = 190 + d * 48, high = 60 * Math.min(1, v);
+          cx.fillStyle = '#5d8fc5';
+          cx.fillRect(x, 392 - high, 30, high);
+          cx.fillStyle = '#1f2026';
+          cx.fillText(ARROWS[d], x + 10, 410);
+        }
+        cx.strokeStyle = '#b85a3a';
+        cx.strokeRect(2 * at.x - 4, 2 * at.y - 4, 10, 10);
+      }
+
+      PS.raf(function () {
+        if (down) drip();
+        for (let k = 0; k < q.steps; k++) {
+          PS.lbm.step(lbm, { along: q.along, across: q.across, fibre: fibre });
+          PS.aniso.step(A, B, fibre, N, N, q.along, q.across, 1);
+          const t = A; A = B; B = t;
+        }
+        drawSheet(lbm.rho, 0, 'lattice-Boltzmann');
+        drawSheet(A, 320, 'nine-point stencil');
+        cx.fillStyle = '#ece5d4';
+        cx.fillRect(319, 0, 2, 320);
+        drawCell();
+
+        let gap = 0, peak = 1e-9, ink = 0;
+        for (let i = 0; i < N * N; i++) {
+          gap = Math.max(gap, Math.abs(lbm.rho[i] - A[i]));
+          peak = Math.max(peak, A[i]);
+          ink += lbm.rho[i];
+        }
+        hud.textContent = 'ink ' + ink.toFixed(1)
+          + (walls || ink === 0 ? '' : ' · largest difference ' + (100 * gap / peak).toFixed(1) + '%');
+        return down || peak > 0.002;
+      }, c);
+    </script>
+
+    <h2>Things to try</h2>
     <ul>
-      <li>Storage: 9 channels per cell. Pack as three RGBA32F textures (12 floats per cell, 3 wasted slots).</li>
-      <li>Workgroup size 8×8 — one workgroup updates 64 cells, fits a wavefront.</li>
-      <li>Boundary conditions: no-slip walls use "bounce-back" — the population that would leave the wall is reflected back into the cell. This is one of LBM's tidy features.</li>
-      <li>For paper-coupled diffusion: scale the relaxation time τ per-cell by the local <code>absorbency</code> field. The shader reads <code>uAbsorb</code> and computes a per-cell τ.</li>
+      <li>Drop ink and compare the sheets. Two unrelated-looking algorithms, one answer. The HUD shows the largest difference in any cell.</li>
+      <li>Watch the bars while ink arrives: they tilt toward the direction it is moving, then level out. Diffusion is that levelling.</li>
+      <li>Switch the fence on and drop ink above it. It squeezes through the gaps, and the total in the HUD does not change.</li>
+    </ul>
+
+    <h2>On a GPU</h2>
+    <ul>
+      <li>Nine numbers per cell fit into three RGBA textures, or one storage buffer.</li>
+      <li>Collide and stream are usually fused: <em>pull</em> the nine incoming numbers from the neighbours, collide, write once.</li>
+      <li>To make paper soak unevenly, scale the rates by the local <code>absorbency</code>. <code>PS.lbm.step</code> takes that field as an option.</li>
     </ul>
 
     <div class="callout">
@@ -86,7 +288,16 @@
   PS.sidebar.inject('a07');
   PS.sidebar.installChapterNav('a07');
   PS.advanced.selectBackend().then(function (info) {
-    PS.advanced.banner(document.getElementById('capsBanner'), info);
+    PS.advanced.banner(document.getElementById('capsBanner'), info, 'the CPU');
+  });
+  PS.sourceView.mount({
+    scriptId: 'demo-a07',
+    panelEl: document.getElementById('src'),
+    ctx: {
+      canvas: document.getElementById('c'),
+      controlsEl: document.getElementById('ctrls'),
+      PS: window.PS
+    }
   });
 </script>
 </body>

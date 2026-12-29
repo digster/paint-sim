@@ -5,26 +5,42 @@
 <title>A·05 · Shallow water (GPU) — paint-sim</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="../css/site.css">
+<link rel="stylesheet" href="../css/demo.css">
 
 <script src="../lib/core.js"></script>
+<script src="../lib/color.js"></script>
+<script src="../lib/km.js"></script>
+<script src="../lib/pigments.js"></script>
+<script src="../lib/grid.js"></script>
+<script src="../lib/paper.js"></script>
+<script src="../lib/brush.js"></script>
+<script src="../lib/pointer.js"></script>
+<script src="../lib/render.js"></script>
+<script src="../lib/controls.js"></script>
+<script src="../lib/source_view.js"></script>
 <script src="../lib/sidebar.js"></script>
+<script src="../lib/gl/gl_core.js"></script>
+<script src="../lib/gl/gl_fluid.js"></script>
+<script src="../lib/gl/gl_km.js"></script>
 <script src="../lib/advanced/caps.js"></script>
 </head>
 <body>
+<a class="skip-link" href="#main">Skip to content</a>
 <div class="page">
   <aside id="sidebar"></aside>
 
-  <main class="content">
+  <main class="content" id="main" tabindex="-1">
     <h1>Shallow water (GPU)</h1>
-    <p class="subtitle">Advanced 05 · Curtis-style sim at 1024² on the GPU</p>
+    <p class="subtitle">Advanced 05 · A large grid, a pressure solve, and walls</p>
 
     <div id="capsBanner"></div>
 
     <p>
-      The advanced version of foundational chapter 08. Same equations,
-      but everything runs in compute shaders, the resolution can climb
-      to 1024², and we add proper boundary handling for paper edges and
-      paper-mounted obstacles (e.g., masking-fluid resists).
+      Foundational chapter 11 moved the whole simulation into fragment shaders.
+      This chapter spends the time that saved: a grid of up to 1024 × 768 cells,
+      a real pressure projection, and walls. The walls are
+      <strong>masking fluid</strong>, the rubbery liquid painters brush on to
+      keep paper white and peel off afterwards.
     </p>
 
     <h2>The shallow-water equations (height-velocity form)</h2>
@@ -33,55 +49,188 @@
       ∂u/∂t + (u·∇)u = −g·∇H + g·tilt − ν·u + …
     </div>
     <p>
-      We discretise with a five-point Laplacian, advect via semi-Lagrangian
-      back-trace, and apply forces explicitly. Where this differs from
-      foundational <code>fluid.js</code>:
+      The first line says that water only ever moves. That is why height and
+      pigment travel in <em>flux form</em>, wall by wall, while velocity uses a
+      semi-Lagrangian back-trace (see foundational chapter 08). Where this
+      differs from <code>lib/fluid.js</code>:
     </p>
     <ul>
-      <li><strong>Resolution.</strong> The CPU sim runs comfortably at 256². The GPU version targets 1024² (4× higher per axis = 16× more cells); that resolution shows the fine-scale capillary feathering correctly.</li>
-      <li><strong>Boundary conditions.</strong> Cells flagged as "non-paper" (e.g., off the page, or under a masking-fluid resist) are treated as no-slip walls. The shader reads a one-channel <code>uMask</code> texture to know.</li>
-      <li><strong>Pressure projection (optional).</strong> Toggleable. With it the sim is incompressible (Stam-style); without it it's the foundational explicit form. Useful to A/B the difference at high resolution.</li>
+      <li><strong>Resolution.</strong> 1024 × 768 is sixteen times the cells of the foundational grid. Thin rims and fine feathering need that.</li>
+      <li><strong>Walls.</strong> The paper texture has a spare channel that marks masked cells. Every pass asks <code>open(cell)</code> before looking at a neighbour, and a closed neighbour takes no flux. Page edges are handled by the same function.</li>
+      <li><strong>Pressure projection.</strong> Optional. With it the film resists being squeezed, so water swerves around an obstacle instead of piling up against it. It uses plain Jacobi sweeps, because those need no ordering between cells, and starts from last frame's pressure.</li>
+      <li><strong>A speed limit.</strong> The CPU version looks for the fastest cell and adjusts its time step. Finding a maximum is awkward on a GPU, so here speed is capped at a quarter cell per step, and each frame takes several small steps.</li>
     </ul>
 
-    <h2>Compute pipeline (WGSL pseudocode)</h2>
-    <div class="formula">
-@compute @workgroup_size(8, 8)<br>
-fn step_shallow_water(@builtin(global_invocation_id) gid : vec3&lt;u32&gt;) {<br>
-&nbsp;&nbsp;let coord = vec2&lt;i32&gt;(gid.xy);<br>
-&nbsp;&nbsp;let H = textureLoad(uH, coord, 0).x;<br>
-&nbsp;&nbsp;let vel = textureLoad(uV, coord, 0).xy;<br>
-&nbsp;&nbsp;let gradH = ...; // central differences<br>
-&nbsp;&nbsp;var v_new = vel + (gravity * tilt - kp * gradH) * dt;<br>
-&nbsp;&nbsp;v_new *= max(0.0, 1.0 - viscosity * dt);<br>
-&nbsp;&nbsp;textureStore(uVwrite, coord, vec4(v_new, 0, 0));<br>
-}
+    <h2>One pass, in full</h2>
+    <p>
+      This is the transport step from <code>lib/gl/gl_fluid.js</code>, the one
+      that keeps the books balanced. <code>SIDE</code> holds the four
+      directions; <code>outward</code> is positive when this cell loses:
+    </p>
+    <div class="formula" style="white-space:pre">for (int i = 0; i &lt; 4; i++) {
+  ivec2 q = p + SIDE[i];
+  if (!open(q)) continue;                  // wall: nothing crosses
+  float outward = 0.5 * dot(v + vel(q), vec2(SIDE[i])) * uDt;
+  change -= outward * (outward &gt; 0.0 ? f.r : field(q).r);
+}</div>
+    <p>
+      The neighbour runs the same line from its own side and gets the same
+      number with the opposite sign. What one cell loses, the other gains.
+    </p>
+
+    <h2>The demo: masking fluid</h2>
+    <p>
+      The sheet starts tilted, with three masked shapes on it. Paint a wide wet
+      stroke across the top and let it run. When it has dried, peel the mask off.
+    </p>
+
+    <div class="demo">
+      <div class="demo-stage">
+        <canvas id="c" width="640" height="480" role="img" aria-label="Tilted paper with masked shapes: drag to paint and watch the water run around them"></canvas>
+        <div class="demo-hud" id="hud"></div>
+        <div class="demo-controls" id="ctrls"></div>
+      </div>
+      <div class="demo-source-panel" id="src"></div>
     </div>
 
-    <h2>Resolution / fps targets</h2>
-    <table style="font-size:14px;width:100%;margin:10px 0;">
-      <tr><th align="left">Backend</th><th align="left">Grid</th><th align="left">Frame budget</th></tr>
-      <tr><td>WebGPU compute</td><td>1024²</td><td>≥60 fps</td></tr>
-      <tr><td>WebGL2 fragment</td><td>512²</td><td>≥30 fps</td></tr>
-      <tr><td>CPU (foundational)</td><td>256²</td><td>≥30 fps</td></tr>
-    </table>
+    <script type="text/plain" id="demo-a05">
+      const PS = ctx.PS;
+      const c = ctx.canvas;
+      const hud = document.getElementById('hud');
 
-    <h2>What this chapter would ship as a demo</h2>
-    <p>
-      The demo (left as an exercise / listed in the project plan) would
-      be a 1024² canvas with a tilt knob, a viscosity knob, and a
-      "pressure projection" toggle that A/Bs the explicit and
-      incompressible forms. The shaders live as <code>.wgsl</code>
-      strings under <code>shaders/wgsl/shallow_water.wgsl</code> with a
-      paired <code>.js</code> that assigns the source to
-      <code>window.PS_SHADER.shallow_water</code> for the
-      <code>file://</code>-friendly load.
-    </p>
+      let W = 512, H = 384;                       // changed by the grid menu
+      let pigIdx = 2, tool = 'paint', brushRadius = 18;
+      const q = {
+        tiltX: 0, tiltY: 0.16, viscosity: 0.2, capRate: 2, evap: 0.05,
+        settling: 0.4, lift: 0.2, edge: 3, density: 1, granulation: 0, projection: 12
+      };
+
+      const init = PS.gl.init(c), gl = init.gl;
+      let paper, sim, mask;
+
+      // Brush radii are in 512-wide units so that strokes look the same on every grid.
+      function scaled(r) { return r * W / 512; }
+
+      // Masking fluid is a field like any other: 1 = paper, 0 = covered. A
+      // stamp adds up to 1, so paint "how covered" and threshold it.
+      function cover(x, y, r) {
+        const amount = PS.grid.create(W, H);
+        PS.brush.stamp({ water: amount, deposit: amount, w: W, h: H },
+          { x: x, y: y, radius: r, hardness: 0.9, water: 1, pigment: 0 });
+        for (let i = 0; i < mask.length; i++) if (amount[i] > 0.5) mask[i] = 0;
+      }
+      function startShapes() {
+        mask.fill(1);
+        [[0.28, 0.5, 34], [0.52, 0.68, 46], [0.76, 0.48, 28]].forEach(function (s) {
+          cover(s[0] * W, s[1] * H, scaled(s[2]));
+        });
+      }
+      function rebuild() {
+        if (sim) sim.dispose();
+        paper = PS.paper.generate(W, H, { type: 'cold-press', seed: 8, baseFreq: 0.06 * 256 / W });
+        mask = PS.grid.create(W, H);
+        startShapes();
+        sim = PS.gl.fluid.create(gl, init.quadVAO, W, H, paper, mask);
+      }
+      rebuild();
+
+      // ----- controls ---------------------------------------------------------
+      PS.controls.select(ctx.controlsEl, {
+        label: 'grid (clears the page)',
+        options: [256, 512, 1024].map(function (n) { return { label: n + ' × ' + n * 3 / 4, value: n }; }),
+        value: W, onChange: function (v) { W = Number(v); H = W * 3 / 4; rebuild(); }
+      });
+      PS.controls.select(ctx.controlsEl, {
+        label: 'tool',
+        options: [{ label: 'paint', value: 'paint' }, { label: 'masking fluid', value: 'mask' }],
+        value: tool, onChange: function (v) { tool = v; }
+      });
+      PS.controls.pigments(ctx.controlsEl, {
+        selectedIndex: pigIdx, onPick: function (i) { pigIdx = i; }
+      });
+      function slider(label, key, min, max, step, format) {
+        PS.controls.slider(ctx.controlsEl, {
+          label: label, min: min, max: max, step: step, value: q[key], format: format,
+          onChange: function (v) { q[key] = v; }
+        });
+      }
+      const whole = function (v) { return v.toFixed(0); };
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'brush radius', min: 4, max: 40, step: 1, value: brushRadius, format: whole,
+        onChange: function (v) { brushRadius = v; }
+      });
+      slider('tilt X', 'tiltX', -0.25, 0.25, 0.01);
+      slider('tilt Y', 'tiltY', -0.25, 0.25, 0.01);
+      slider('viscosity', 'viscosity', 0.02, 2, 0.02);
+      slider('pressure sweeps (0 = off)', 'projection', 0, 60, 1, whole);
+      PS.controls.button(ctx.controlsEl, {
+        label: 'peel off mask', primary: true,
+        onClick: function () { mask.fill(1); sim.setMask(mask); }
+      });
+      PS.controls.button(ctx.controlsEl, {
+        label: 'start over', onClick: function () { sim.clear(); startShapes(); sim.setMask(mask); }
+      });
+
+      // ----- input ------------------------------------------------------------
+      const stroke = PS.brush.createStroke({
+        stamp: function (p) {
+          if (tool === 'paint') sim.stamp(p);
+          else { cover(p.x, p.y, p.radius); sim.setMask(mask); }
+        }
+      });
+      function brush() {
+        return { radius: scaled(brushRadius), hardness: 0.3, water: 0.6, pigment: 0.2 };
+      }
+      PS.pointer.attach(c, {
+        w: function () { return W; }, h: function () { return H; },
+        down: function (pt) { stroke.begin(pt, brush()); },
+        move: function (pt) { stroke.extend(pt, brush()); },
+        up: function () { stroke.end(); }
+      });
+
+      // ----- loop -------------------------------------------------------------
+      let frame = 0, ms = 0;
+      PS.raf(function (dt) {
+        frame++;
+        const measure = frame % 30 === 1;
+        if (measure) sim.finish();
+        const t = performance.now();
+
+        const pig = PS.pigments.LIST[pigIdx];
+        q.density = pig.density;
+        q.granulation = pig.granulation;
+        // Speeds are in cells per second. A finer grid has more cells to cross,
+        // so push harder, and take more steps to stay under the speed limit.
+        const fine = W / 256, substeps = Math.ceil(2 * fine);
+        const params = Object.assign({}, q, { tiltX: q.tiltX * fine, tiltY: q.tiltY * fine });
+        for (let i = 0; i < substeps; i++) sim.step(Math.min(dt, 1 / 30) / substeps, params);
+
+        gl.viewport(0, 0, c.width, c.height);
+        PS.gl.km.composite({
+          gl: gl, quadVAO: init.quadVAO, sim: sim, pigment: pig, paperBase: paper.baseColor
+        });
+        if (measure) { sim.finish(); ms = performance.now() - t; }
+        hud.textContent = W + ' × ' + H + ' · ' + ms.toFixed(1) + ' ms per frame';
+
+        // Every couple of seconds, look whether anything is still wet.
+        return frame % 120 !== 0 || PS.grid.anyAbove(sim.read(sim.water), 0);
+      }, c);
+    </script>
+
+    <h2>Things to try</h2>
+    <ul>
+      <li>Let a wash run into a masked shape, first with 12 pressure sweeps and then with 0. With the projection the water parts and flows around. Without it the film thickens on the uphill side first.</li>
+      <li>Switch the tool to masking fluid and write something. Paint over it, wait, peel.</li>
+      <li>Look closely at a peeled edge. Pigment collected there: a wall is also a waterline, and chapter 09's rim forms along it.</li>
+    </ul>
 
     <div class="callout">
       <span class="label">read together with</span>
-      Foundational chapter 08 (the CPU original) and advanced chapter 04
-      (the pressure-projection step). The GPU port is just those two
-      stitched together with WGSL kernels.
+      Foundational chapter 11 (the same passes, compared cell by cell with the
+      CPU) and advanced chapter 04 (what the projection does). The code is in
+      <code>lib/gl/gl_fluid.js</code>. It uses WebGL2 rather than WebGPU, because
+      every pass is "read some neighbours, write one cell", which fragment
+      shaders do just as well and which runs in every current browser.
     </div>
   </main>
 </div>
@@ -90,7 +239,16 @@ fn step_shallow_water(@builtin(global_invocation_id) gid : vec3&lt;u32&gt;) {<br
   PS.sidebar.inject('a05');
   PS.sidebar.installChapterNav('a05');
   PS.advanced.selectBackend().then(function (info) {
-    PS.advanced.banner(document.getElementById('capsBanner'), info);
+    PS.advanced.banner(document.getElementById('capsBanner'), info, 'WebGL2');
+  });
+  PS.sourceView.mount({
+    scriptId: 'demo-a05',
+    panelEl: document.getElementById('src'),
+    ctx: {
+      canvas: document.getElementById('c'),
+      controlsEl: document.getElementById('ctrls'),
+      PS: window.PS
+    }
   });
 </script>
 </body>

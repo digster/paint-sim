@@ -1,5 +1,12 @@
+/* Generated from paper_visualize.wgsl by tools/wrap_shaders.js; edit that file instead. */
 window.PS_SHADER = window.PS_SHADER || {};
-window.PS_SHADER.paper_visualize = /* wgsl */`
+window.PS_SHADER.paper_visualize = `// =============================================================================
+// shaders/wgsl/paper_visualize.wgsl — fragment shader for the output pass.
+//
+// Samples the concentration and (optionally) overlays a sparse fibre arrow
+// pattern. Used by the render pipeline that draws into the swap chain.
+// =============================================================================
+
 struct VSOut {
   @builtin(position) pos : vec4<f32>,
   @location(0)       uv  : vec2<f32>,

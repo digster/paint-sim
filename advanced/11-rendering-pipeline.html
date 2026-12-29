@@ -5,18 +5,36 @@
 <title>A·11 · Rendering pipeline — paint-sim</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="../css/site.css">
+<link rel="stylesheet" href="../css/demo.css">
 
 <script src="../lib/core.js"></script>
+<script src="../lib/color.js"></script>
+<script src="../lib/km.js"></script>
+<script src="../lib/pigments.js"></script>
+<script src="../lib/grid.js"></script>
+<script src="../lib/paper.js"></script>
+<script src="../lib/brush.js"></script>
+<script src="../lib/pointer.js"></script>
+<script src="../lib/render.js"></script>
+<script src="../lib/controls.js"></script>
+<script src="../lib/source_view.js"></script>
 <script src="../lib/sidebar.js"></script>
+<script src="../assets/cie1931_cmf.json.js"></script>
+<script src="../assets/spectral_pigments.json.js"></script>
 <script src="../lib/advanced/caps.js"></script>
+<script src="../lib/advanced/spectral.js"></script>
+<script src="../lib/advanced/spectral_km.js"></script>
+<script src="../lib/advanced/tonemap.js"></script>
+<script src="../lib/advanced/light.js"></script>
 </head>
 <body>
+<a class="skip-link" href="#main">Skip to content</a>
 <div class="page">
   <aside id="sidebar"></aside>
 
-  <main class="content">
+  <main class="content" id="main" tabindex="-1">
     <h1>Rendering pipeline</h1>
-    <p class="subtitle">Advanced 11 · Spectral → XYZ → tonemap → display</p>
+    <p class="subtitle">Advanced 11 · Light → spectrum → XYZ → display</p>
 
     <div id="capsBanner"></div>
 
@@ -27,59 +45,198 @@
       involves three more passes:
     </p>
     <ol>
-      <li>Multiply the reflectance by the illuminant (D65) and integrate against the CIE 1931 2° observer's <em>x̄, ȳ, z̄</em> — getting CIE XYZ.</li>
+      <li>Multiply the reflectance by the light (D65 stands for daylight) and integrate against the CIE 1931 2° observer's <em>x̄, ȳ, z̄</em> — getting CIE XYZ.</li>
       <li>Convert XYZ to linear sRGB with the standard matrix.</li>
-      <li>Tonemap (compress out-of-gamut highlights and very dark shadows) and encode through the sRGB transfer function.</li>
+      <li>Apply a tone curve, if you want one, and encode through the sRGB transfer function.</li>
     </ol>
 
-    <h2>Tonemapping options</h2>
-    <ul>
-      <li><strong>Linear (no tonemap)</strong> — display the linear value clipped to [0, 1]. Looks fine on muted scenes; clips visibly on saturated paints.</li>
-      <li><strong>Reinhard</strong> — <code>x / (1 + x)</code> per channel. Soft compression, slight desaturation.</li>
-      <li><strong>ACES (filmic)</strong> — the curve used in modern film/games. Maintains saturation, compresses highlights cleanly.</li>
-    </ul>
-
-    <h2>Why this matters for watercolour</h2>
+    <h2>The light is half of the colour</h2>
     <p>
-      Pigments like Phthalo Blue mixed with Burnt Sienna can produce
-      very dense darks where Y &lt; 0.02. Without tonemapping these get
-      crushed to black; with Reinhard or ACES they retain their colour
-      cast. The dramatic skies in atmospheric watercolour scans depend
-      on this kind of toe handling.
+      Step 1 hides an assumption: that the painting hangs in daylight. A
+      reflectance curve only says which <em>share</em> of each wavelength comes
+      back. Under a warm bulb there is little blue light to begin with, so an
+      Ultramarine wash reflects a third less light than in daylight, while Burnt
+      Sienna reflects a third more. RGB renderers have to fake this with a tint.
+      We just multiply by a different curve.
+    </p>
+    <p>
+      But a white sheet under a bulb does not look orange to someone in the room.
+      The eye adapts. The <strong>Bradford transform</strong> models that: go to
+      a space close to the eye's own receptors, scale each channel so that the
+      lamp's white becomes the display's white, come back. What remains after
+      that is the interesting part, the shift that adaptation cannot undo.
     </p>
 
-    <h2>White-point control</h2>
+    <h2>Tone curves, and why paintings hardly need them</h2>
     <p>
-      Real watercolour reference photos are taken under different
-      lighting. Adding a white-point slider lets you simulate viewing
-      under D50 (warmer, museum-typical) vs D65 (cooler, screen
-      default). The conversion is just XYZ scaling by the chromatic
-      adaptation matrix (Bradford transform) before the XYZ→linear
-      sRGB step.
+      Tone curves squeeze a sunlit scene, with highlights hundreds of times
+      brighter than the shadows, into what a screen can show. A painting is
+      nothing like that. It is a reflectance, already between 0 and 1, and the
+      brightest thing in it is white paper.
+    </p>
+    <ul>
+      <li><strong>None</strong> — show it as it is. The right default for a painting.</li>
+      <li><strong>Reinhard</strong> — <code>x / (1 + x)</code>. Applied blindly it turns white paper into middle grey, since the curve reserves half its range for highlights that never come.</li>
+      <li><strong>ACES (filmic)</strong> — an S-shaped curve from cinema: deeper darks, more contrast.</li>
+    </ul>
+    <p>
+      Both become useful once they are <strong>normalised</strong> so that white
+      paper stays white: <code>f(x·e) / f(e)</code>. Then the strength
+      <code>e</code> opens up the darks (Reinhard) or adds contrast at first and
+      lifts everything later (ACES). That is a look, chosen on purpose, and not
+      part of the physics.
     </p>
 
     <h2>Pipeline diagram</h2>
     <div class="formula">
       reflectance R(λ) [31 bands]<br>
-      &nbsp;&nbsp;|&nbsp; · D65(λ) and CIE 2° observer<br>
+      &nbsp;&nbsp;|&nbsp; · light(λ) and CIE 2° observer<br>
       CIE XYZ<br>
-      &nbsp;&nbsp;|&nbsp; chromatic adaptation (D65 → display white)<br>
+      &nbsp;&nbsp;|&nbsp; chromatic adaptation (lamp white → display white)<br>
       adapted XYZ<br>
       &nbsp;&nbsp;|&nbsp; XYZ → linear sRGB matrix<br>
       linear sRGB<br>
-      &nbsp;&nbsp;|&nbsp; tonemap (linear / Reinhard / ACES)<br>
+      &nbsp;&nbsp;|&nbsp; tone curve (none / Reinhard / ACES)<br>
       tonemapped linear sRGB<br>
       &nbsp;&nbsp;|&nbsp; sRGB encode<br>
       display sRGB
     </div>
 
-    <h2>Implementation</h2>
+    <h2>The demo: a colour chart in changing light</h2>
     <p>
-      Everything except the XYZ → linear sRGB matrix is per-pixel and
-      runs in a single fragment shader (or a single compute pass on
-      WebGPU). The pre-multiplied "spectrum × CMF × illuminant" tables
-      are baked into a 31×3 lookup once at startup.
+      Eight pigments, each in five thicknesses from a thin wash to solid paint.
+      The top half stays in daylight. The bottom half is the same chart under the
+      light you choose.
     </p>
+
+    <div class="demo">
+      <div class="demo-stage">
+        <canvas id="c" width="640" height="470" role="img" aria-label="Colour chart of eight pigments, in daylight above and in the chosen light below"></canvas>
+        <div class="demo-controls" id="ctrls"></div>
+      </div>
+      <div class="demo-source-panel" id="src"></div>
+    </div>
+
+    <script type="text/plain" id="demo-a11">
+      const PS = ctx.PS;
+      const c = ctx.canvas;
+      const cx = c.getContext('2d');
+
+      const q = { source: 'lamp', kelvin: 2856, adapt: true, tone: 'linear', strength: 2 };
+
+      // The chart: reflectance curves, computed once. Light comes later.
+      const paper = PS.spectral.upsample([0.97, 0.95, 0.90].map(PS.color.srgbToLinear));
+      const THICKNESS = [0.03, 0.08, 0.2, 0.5, 2];
+      const chart = PS.spectralKm.LIST.map(function (p) {
+        return THICKNESS.map(function (t) { return PS.spectralKm.compositeOver(paper, p.K, p.S, t); });
+      });
+
+      function light() {
+        return q.source === 'lamp' ? PS.light.lamp(q.kelvin) : PS.light.daylight(q.kelvin);
+      }
+      function hex(spectrum, spd, adapt, tone) {
+        const rgb = PS.light.see(spectrum, spd, adapt);
+        return PS.color.rgbToHex(rgb.map(function (v) { return PS.color.linearToSrgb(tone(v)); }));
+      }
+
+      function drawChart(top, spd, adapt, tone, title) {
+        cx.fillStyle = hex(paper, spd, adapt, tone);
+        cx.fillRect(0, top, 640, 170);
+        chart.forEach(function (row, p) {
+          row.forEach(function (spectrum, t) {
+            cx.fillStyle = hex(spectrum, spd, adapt, tone);
+            cx.fillRect(16 + p * 77, top + 28 + t * 27, 68, 24);
+          });
+        });
+        cx.fillStyle = '#1f2026';
+        cx.font = '13px -apple-system, sans-serif';
+        cx.fillText(title, 16, top + 19);
+      }
+
+      function plot(left, title, curves) {
+        const top = 366, w = 280, h = 78;
+        cx.fillStyle = '#1f2026';
+        cx.font = '12px -apple-system, sans-serif';
+        cx.fillText(title, left, top - 6);
+        cx.fillStyle = '#fff';
+        cx.fillRect(left, top, w, h);
+        curves.forEach(function (k) {
+          cx.strokeStyle = k.colour;
+          cx.lineWidth = 2;
+          cx.beginPath();
+          k.values.forEach(function (v, i) {
+            const x = left + w * i / (k.values.length - 1), y = top + h * (1 - PS.clamp(v, 0, 1));
+            if (i === 0) cx.moveTo(x, y); else cx.lineTo(x, y);
+          });
+          cx.stroke();
+        });
+      }
+
+      function render() {
+        cx.fillStyle = '#f4eedc';
+        cx.fillRect(0, 0, c.width, c.height);
+        const spd = light(), day = PS.light.daylight(6504);
+        const tone = PS.tonemap.curve(q.tone, q.strength), plain = PS.tonemap.curve('linear', 1);
+        drawChart(0, day, false, plain, 'daylight, 6500 K');
+        drawChart(172, spd, q.adapt, tone,
+          (q.source === 'lamp' ? 'lamp, ' : 'daylight, ') + q.kelvin + ' K' + (q.adapt ? ', eye adapted' : ', as a camera sees it'));
+
+        const peak = Math.max.apply(null, Array.from(spd));
+        plot(16, 'light: 400 nm to 700 nm', [
+          { colour: '#c9c2b0', values: Array.from(day).map(function (v) { return v / 118; }) },
+          { colour: '#b85a3a', values: Array.from(spd).map(function (v) { return v / peak; }) }
+        ]);
+        const steps = Array.from({ length: 60 }, function (_, i) { return i / 59; });
+        plot(344, 'tone curve: paper in, screen out', [
+          { colour: '#c9c2b0', values: steps },
+          { colour: '#2b6cb0', values: steps.map(tone) }
+        ]);
+      }
+
+      // ----- controls ---------------------------------------------------------
+      PS.controls.select(ctx.controlsEl, {
+        label: 'light',
+        options: [{ label: 'lamp (glowing filament)', value: 'lamp' }, { label: 'daylight', value: 'day' }],
+        value: q.source,
+        onChange: function (v) { q.source = v; kelvin.set(v === 'lamp' ? 2856 : 5000); }
+      });
+      const kelvin = PS.controls.slider(ctx.controlsEl, {
+        label: 'colour temperature', min: 1800, max: 10000, step: 50, value: q.kelvin,
+        format: function (v) { return v.toFixed(0) + ' K'; },
+        onChange: function (v) { q.kelvin = q.source === 'day' ? Math.max(4000, v) : v; render(); }
+      });
+      PS.controls.toggle(ctx.controlsEl, {
+        label: 'let the eye adapt', value: q.adapt, onChange: function (v) { q.adapt = v; render(); }
+      });
+      PS.controls.select(ctx.controlsEl, {
+        label: 'tone curve',
+        options: [
+          { label: 'none', value: 'linear' }, { label: 'Reinhard', value: 'reinhard' }, { label: 'ACES', value: 'aces' }
+        ],
+        value: q.tone, onChange: function (v) { q.tone = v; render(); }
+      });
+      PS.controls.slider(ctx.controlsEl, {
+        label: 'curve strength', min: 0.2, max: 8, step: 0.1, value: q.strength,
+        onChange: function (v) { q.strength = v; render(); }
+      });
+      render();
+    </script>
+
+    <h2>What to look for</h2>
+    <ul>
+      <li>With a lamp and an adapted eye, the paper looks white in both halves, and yet the chart is not the same. Burnt Sienna, magenta and yellow get warmer and brighter, the blues and greens sink back. That's why a painting can feel balanced by day and too red in the evening.</li>
+      <li>Switch adaptation off. This is what a camera on a daylight setting records: everything turns orange, and Ultramarine goes nearly grey.</li>
+      <li>Choose daylight and slide from 4000 K (evening sun) to 10000 K (blue sky). Museums use around 5000 K or less, which is part of why reproductions rarely match your memory.</li>
+      <li>Try a tone curve. White paper stays put, and the darks open up or close.</li>
+    </ul>
+
+    <div class="callout">
+      <span class="label">implementation</span>
+      For a fixed light, illuminant, matching functions and matrix collapse into
+      one table of 3 × 31 numbers (<code>PS.spectral.TO_RGB</code>), so the
+      spectral part costs a single weighted sum per channel. The paint app in
+      chapter 12 does exactly that in its fragment shader.
+    </div>
   </main>
 </div>
 
@@ -87,7 +244,16 @@
   PS.sidebar.inject('a11');
   PS.sidebar.installChapterNav('a11');
   PS.advanced.selectBackend().then(function (info) {
-    PS.advanced.banner(document.getElementById('capsBanner'), info);
+    PS.advanced.banner(document.getElementById('capsBanner'), info, 'the CPU');
+  });
+  PS.sourceView.mount({
+    scriptId: 'demo-a11',
+    panelEl: document.getElementById('src'),
+    ctx: {
+      canvas: document.getElementById('c'),
+      controlsEl: document.getElementById('ctrls'),
+      PS: window.PS
+    }
   });
 </script>
 </body>

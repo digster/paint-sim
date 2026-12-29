@@ -14,10 +14,11 @@
 <script src="../lib/sidebar.js"></script>
 </head>
 <body>
+<a class="skip-link" href="#main">Skip to content</a>
 <div class="page">
   <aside id="sidebar"></aside>
 
-  <main class="content">
+  <main class="content" id="main" tabindex="-1">
     <h1>RGB additive mixing</h1>
     <p class="subtitle">Chapter 02 · Foundations</p>
 
@@ -41,10 +42,10 @@
 
     <h2>The fix: convert to linear, mix, convert back</h2>
     <div class="formula">
-      linearMix(a, b, t) = sRGBdecode(<br>
+      linearMix(a, b, t) = encode(<br>
       &nbsp;&nbsp;lerp(<br>
-      &nbsp;&nbsp;&nbsp;&nbsp;sRGBencode⁻¹(a),<br>
-      &nbsp;&nbsp;&nbsp;&nbsp;sRGBencode⁻¹(b),<br>
+      &nbsp;&nbsp;&nbsp;&nbsp;decode(a),&nbsp;&nbsp;// sRGB → linear light<br>
+      &nbsp;&nbsp;&nbsp;&nbsp;decode(b),<br>
       &nbsp;&nbsp;&nbsp;&nbsp;t<br>
       &nbsp;&nbsp;)<br>
       )
@@ -60,15 +61,15 @@
 
     <h2>The demo</h2>
     <p>
-      Pick two colours and watch them mix three ways. The middle ramp is
-      naive sRGB averaging (what most beginner code does). The right ramp
+      Pick two colours and watch them mix two ways. The upper ramp is
+      naive sRGB averaging (what most beginner code does). The lower ramp
       is correct linear-light mixing. The difference is most visible in the
-      middle of the gradient.
+      middle of the gradient, at the marker line.
     </p>
 
     <div class="demo">
       <div class="demo-stage">
-        <canvas id="c" width="480" height="220"></canvas>
+        <canvas id="c" role="img" aria-label="Two colour ramps: naive sRGB mix above, linear-light mix below" width="480" height="220"></canvas>
         <div class="demo-controls" id="ctrls"></div>
       </div>
       <div class="demo-source-panel" id="src"></div>
